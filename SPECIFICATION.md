@@ -17,8 +17,36 @@ Create LocalMediaController.slnx with src/LocalMediaController (WPF executable),
 ## Phase 2 — manual feasibility gate
 Run locally. Test media keys with diagnostic window focused, another local app focused, RDP windowed, and RDP full-screen with Windows combinations sent to remote. Repeat for each available media device. Record whether events arrive, device identity, duplicates, press/release, repeats, and whether local or remote media/volume already changes. Use non-sensitive test keys only. Test reconnect and device unplug/replug. Copy only relevant sanitized diagnostics into STATUS.md. If no usable background events arrive, stop and investigate alternative device/USB serial approaches; do not claim Raw Input works. If remote side also reacts, record that separately; do not treat receipt as suppression. Obtain user approval before Phase 3.
 
+### Phase 2 experimental diagnostics extension
+- Verified result: Raw Input background delivery can work while Microsoft Windows App Remote Desktop is maximized and focused for compatible media HID devices.
+- Add independent experimental capture mechanisms for comparison, with no suppression and no media actions:
+  - `KeyboardHook` using `WH_KEYBOARD_LL`, runtime enable/disable, logging only media/volume VK down/up, scan code, hook flags and timestamps.
+  - `DirectHid` using HidSharp, consumer-control device enumeration (`UsagePage=0x0C`, `Usage=0x01`), selectable open/read, raw report hex logging and decoded usages where available.
+- Every event line must identify capture source (`RawInput`, `KeyboardHook`, `DirectHid`) and include current foreground process/title.
+- Treat this as diagnostic-only evidence gathering. Do not suppress input and do not dispatch local media actions in Phase 2.
+- HID decoder requirements for Phase 2 diagnostics:
+  - Validate `RIDI_PREPARSEDDATA` query/read lifecycle and free native buffers after parsing.
+  - Treat HID parser return values as `HIDP_STATUS_*` codes (`HIDP_STATUS_SUCCESS = 0x00110000`), not `0`.
+  - Validate and log `HidP_GetCaps`, `HidP_GetButtonCaps`, `HidP_GetValueCaps`, and `HidP_GetUsages` statuses in hex when decoding fails.
+  - Include HID capability summaries (usage page/usage, report length, button/value caps counts) in diagnostics.
+  - Pass full input reports including report ID into parser calls.
+  - Treat consumer usage `0x0000` as release/no active usage, not a media action.
+
 ## Phase 3 — local actions
 Use NAudio Core Audio MMDeviceEnumerator and default render endpoint (Role.Multimedia) for master volume and mute; resolve endpoint on each action or track endpoint changes. Clamp scalar volume to 0–1; default step 0.02, configurable later. Dispose resources. Use Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager.RequestAsync and GetCurrentSession, TrySkipNextAsync, TrySkipPreviousAsync, TryTogglePlayPauseAsync (optionally stop). Handle missing sessions, unsupported commands, false returns and exceptions. Allow explicit local session selection later. Never SendInput or post synthetic keyboard messages. Add manual action buttons for independent API tests. Serialize actions and avoid blocking the UI thread. Trigger on press transitions, allow controlled volume repeat, and avoid double firing from keyboard/HID duplicate reports; derive deduplication from observed hardware, not arbitrary assumptions. Keep action dispatch disabled by default until diagnostic validation; test for existing local handling causing double changes.
+
+### Phase 3 implementation policy (current)
+- Raw Input is the only hardware input source allowed to request local media actions.
+- KeyboardHook remains suppression/diagnostic only.
+- DirectHid remains diagnostic only.
+- Dispatch gating for Raw Input requests:
+  - `Enable Local Media Actions` must be on.
+  - Media suppression must be enabled.
+  - Foreground process must be recognized RDP client (`msrdc`/`mstsc`).
+- Release reports (`usage=0x0000`) must not dispatch actions.
+- Non-volume action duplicates should be suppressed; repeated volume up/down events should remain dispatchable.
+- Dispatch execution must occur outside hook callback and Raw Input message handler.
+- Remaining limitation: suppression success has been observed after delayed hook reinstall, but hook precedence is not guaranteed in every timing state.
 
 ## Phase 4 — optional suppression experiment
 Only after user approval. Evaluate WH_KEYBOARD_LL for observed media VKs, narrowly scoped and disabled by default. Raw Input cannot suppress events; low-level hooks cannot reliably identify the physical device and may not intercept all consumer HID paths or precede RDP capture. Keep callbacks fast, forward unrelated input, unhook on exit and provide a fail-open disable mechanism. Never suppress ordinary keys. Verify remote and local behavior independently; if unreliable, document limitation and leave disabled. Do not install drivers or change system policy.

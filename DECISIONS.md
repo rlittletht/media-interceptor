@@ -20,5 +20,18 @@
 | Defer media actions, suppression and startup | They require the manual Phase 2 feasibility gate | Deferred |
 | Register each Raw Input device class separately with per-call diagnostics | Isolates `RegisterRawInputDevices` failures by usage page/usage and captures exact parameters for Win32 error triage | Implemented |
 | Enforce nonzero HWND and runtime `RAWINPUTDEVICE` size check before registration | Prevents invalid registration timing/parameters and verifies expected 16-byte struct size on x64 | Implemented |
+| Correct `RIDEV_DEVNOTIFY` constant to `0x00002000` | Previous value overlapped `RIDEV_REMOVE`, producing invalid registration flags and Win32 error 87 | Implemented |
+| Allocate `RIDI_DEVICE_NAME` buffers as UTF-16 bytes (`chars * 2`) | Win32 returns name length as characters; byte-underallocation can corrupt heap | Implemented |
+| Add optional `WH_KEYBOARD_LL` diagnostics in Phase 2 | Provides independent evidence path when Raw Input media delivery is absent under Windows App/RDP focus conditions | Implemented as diagnostic-only, no suppression |
+| Add optional DirectHid diagnostics via HidSharp | Enables device-level report observation and open/access failure evidence independent of Raw Input message routing | Implemented as experimental path |
+| Tag every event with capture source and foreground app context | Correlates behavior differences across RawInput/KeyboardHook/DirectHid under focus/RDP states | Implemented |
+| Add optional KeyboardHook "capture all keys" diagnostic mode | Distinguishes hook installation/callback delivery issues from media-VK filtering gaps on specific hardware paths | Implemented for troubleshooting |
+| Accept Raw Input background capture as verified for msrdc maximized focus (tested device path) | Captured `RIM_INPUTSINK` HID reports were observed for `VID_3434/PID_0161`; prior failure was visibility/filtering, not delivery loss | Verified for tested hardware; broader validation pending |
+| Treat HID parser results as HIDP NTSTATUS and log parse statuses/capabilities | Avoids false decode failures from incorrect success checks and improves diagnosability across devices | Implemented |
+| Add tightly scoped fallback decoder for `VID_3434/PID_0161` (`0x04 + LE usage16`) | Preserves diagnostics when generic parser cannot decode this known report format without affecting other devices | Implemented with strict VID/PID and report format guard |
+| Use Raw Input as the sole hardware command source for Phase 3 dispatch | Preserves deterministic flow and prevents duplicate command paths from hook/direct HID diagnostics | Implemented |
+| Gate Raw Input dispatch on suppression-enabled + RDP-foreground + explicit local-action enable | Reduces unintended local actions outside intended RDP scenario while keeping manual testing possible | Implemented for initial policy |
+| Keep keyboard hook/direct HID out of action dispatch | Hook is suppression/diagnostic only; DirectHid remains diagnostic only per phase scope | Implemented |
+| Keep hook precedence as a known limitation | Successful suppression was observed after delayed reinstall, but precedence is not guaranteed in all timing states | Documented limitation |
 
 Add dated entries for implementation choices, alternatives and evidence. Do not mark hypotheses verified without test results.

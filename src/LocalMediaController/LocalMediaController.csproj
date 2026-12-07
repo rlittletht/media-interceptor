@@ -12,4 +12,9 @@
     <ProjectReference Include="..\LocalMediaController.Core\LocalMediaController.Core.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <PackageReference Include="HidSharp" Version="2.1.0" />
+    <PackageReference Include="NAudio" Version="2.2.1" />
+  </ItemGroup>
+
 </Project>

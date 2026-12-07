@@ -13,13 +13,15 @@ internal sealed class RawInputManager : IDisposable
     private const ushort ConsumerControlUsage = 0x0001;
     private readonly Action<string> _status;
     private readonly Action<RawInputDiagnostic> _diagnostic;
+    private readonly Action<MediaActionRequest>? _actionRequest;
     private HwndSource? _source;
     private bool _registered;
 
-    public RawInputManager(Action<string> status, Action<RawInputDiagnostic> diagnostic)
+    public RawInputManager(Action<string> status, Action<RawInputDiagnostic> diagnostic, Action<MediaActionRequest>? actionRequest = null)
     {
         _status = status;
         _diagnostic = diagnostic;
+        _actionRequest = actionRequest;
     }
 
     public IReadOnlyList<DeviceSummary> Devices { get; private set; } = Array.Empty<DeviceSummary>();
@@ -177,7 +179,10 @@ internal sealed class RawInputManager : IDisposable
             return "(unavailable)";
         }
 
-        var pointer = Marshal.AllocHGlobal((int)size);
+        // RIDI_DEVICE_NAME reports a UTF-16 character count, not a byte count.
+        // Allocate enough bytes for all UTF-16 chars to avoid native buffer overrun.
+        var bufferBytes = checked((int)size * sizeof(char));
+        var pointer = Marshal.AllocHGlobal(bufferBytes);
         try
         {
             var result = RawInputInterop.GetRawInputDeviceInfo(device, RawInputInterop.RIDI_DEVICE_NAME, pointer, ref size);
@@ -186,7 +191,10 @@ internal sealed class RawInputManager : IDisposable
                 return "(name unavailable)";
             }
 
-            return Marshal.PtrToStringUni(pointer) ?? "(unavailable)";
+            var charCount = size > 0 ? checked((int)size - 1) : 0;
+            return charCount > 0
+                ? (Marshal.PtrToStringUni(pointer, charCount) ?? "(unavailable)")
+                : "(unavailable)";
         }
         finally
         {
@@ -309,82 +317,234 @@ internal sealed class RawInputManager : IDisposable
         foreach (var report in reports)
         {
             var reportBytes = raw.AsSpan(report.Offset, report.Length).ToArray();
-            var usages = DecodeHidUsages(device.DeviceHandle, reportBytes);
+            var decode = DecodeHidUsages(device, reportBytes);
             var hex = Convert.ToHexString(reportBytes);
-            if (usages.Count == 0)
+            if (decode.Usages.Count == 0)
             {
-                _diagnostic(new RawInputDiagnostic(DateTimeOffset.Now, delivery, device, "HID", $"ReportSize={reportSize}; ReportCount={reportCount}; decoded usage unavailable", "Unknown", hex));
+                _diagnostic(new RawInputDiagnostic(
+                    DateTimeOffset.Now,
+                    delivery,
+                    device,
+                    "HID",
+                    $"ReportSize={reportSize}; ReportCount={reportCount}; ReportId=0x{reportBytes[0]:X2}; decoded usage unavailable; {decode.Diagnostics}",
+                    "Unknown",
+                    hex));
             }
             else
             {
-                foreach (var usage in usages)
+                foreach (var usage in decode.Usages)
                 {
-                    var candidate = ConsumerUsageMapper.TryMap(usage.Page, usage.Usage, out var action)
-                        ? $"Candidate={action}"
-                        : "Unknown usage";
+                    var isRelease = usage.IsRelease || usage.Usage == 0;
+                    var hasMappedAction = ConsumerUsageMapper.TryMap(usage.Page, usage.Usage, out var action);
+                    var candidate = isRelease
+                        ? "No active usage"
+                        : hasMappedAction
+                            ? $"Candidate={action}"
+                            : "Unknown usage";
+
                     _diagnostic(new RawInputDiagnostic(
                         DateTimeOffset.Now,
                         delivery,
                         device,
                         "Consumer/HID",
-                        $"UsagePage=0x{usage.Page:X4}; Usage=0x{usage.Usage:X4}; {candidate}; ReportSize={reportSize}",
-                        "State report",
+                        $"UsagePage=0x{usage.Page:X4}; Usage=0x{usage.Usage:X4}; {candidate}; ReportSize={reportSize}; {decode.Diagnostics}",
+                        isRelease ? "Release" : "Press",
                         hex));
+
+                    if (_actionRequest is not null && hasMappedAction)
+                    {
+                        _actionRequest(new MediaActionRequest(
+                            action,
+                            isRelease,
+                            MediaCommandSource.RawInput,
+                            $"raw:{device.DeviceHandle.ToInt64():X}:{usage.Page:X4}:{usage.Usage:X4}:{hex}",
+                            DateTimeOffset.Now));
+                    }
                 }
             }
         }
     }
 
-    private List<HidUsage> DecodeHidUsages(IntPtr deviceHandle, byte[] report)
+    private HidDecodeResult DecodeHidUsages(DeviceSummary device, byte[] report)
     {
         var usages = new List<HidUsage>();
         uint preparsedSize = 0;
-        RawInputInterop.GetRawInputDeviceInfo(deviceHandle, RawInputInterop.RIDI_PREPARSEDDATA, IntPtr.Zero, ref preparsedSize);
+        var sizeResult = RawInputInterop.GetRawInputDeviceInfo(device.DeviceHandle, RawInputInterop.RIDI_PREPARSEDDATA, IntPtr.Zero, ref preparsedSize);
+        if (sizeResult == unchecked((uint)-1))
+        {
+            var error = Marshal.GetLastPInvokeError();
+            return new HidDecodeResult(usages, $"RIDI_PREPARSEDDATA size query failed: win32=0x{error:X8}");
+        }
+
         if (preparsedSize == 0)
         {
-            return usages;
+            return new HidDecodeResult(usages, "RIDI_PREPARSEDDATA size query returned 0");
         }
 
         var preparsed = Marshal.AllocHGlobal((int)preparsedSize);
         try
         {
-            var result = RawInputInterop.GetRawInputDeviceInfo(deviceHandle, RawInputInterop.RIDI_PREPARSEDDATA, preparsed, ref preparsedSize);
-            if (result == unchecked((uint)-1))
+            var readResult = RawInputInterop.GetRawInputDeviceInfo(device.DeviceHandle, RawInputInterop.RIDI_PREPARSEDDATA, preparsed, ref preparsedSize);
+            if (readResult == unchecked((uint)-1))
             {
-                return usages;
+                var error = Marshal.GetLastPInvokeError();
+                return new HidDecodeResult(usages, $"RIDI_PREPARSEDDATA read failed: win32=0x{error:X8}");
             }
 
-            if (RawInputInterop.HidP_GetCaps(preparsed, out var caps) != 0)
+            var capsStatus = RawInputInterop.HidP_GetCaps(preparsed, out var caps);
+            if (!IsHidpSuccess(capsStatus))
             {
-                return usages;
+                return new HidDecodeResult(usages, $"HidP_GetCaps failed: status=0x{capsStatus:X8}");
             }
 
-            var usageList = new ushort[256];
-            uint usageLength = (uint)usageList.Length;
-            var status = RawInputInterop.HidP_GetUsages(
-                RawInputInterop.HidpReportType.Input,
-                caps.UsagePage,
-                0,
-                usageList,
-                ref usageLength,
-                preparsed,
-                report,
-                (uint)report.Length);
+            var buttonCapsLength = (ushort)Math.Max(1, (int)caps.NumberInputButtonCaps);
+            var buttonCaps = new RawInputInterop.HidpButtonCaps[buttonCapsLength];
+            var buttonStatus = RawInputInterop.HidP_GetButtonCaps(RawInputInterop.HidpReportType.Input, buttonCaps, ref buttonCapsLength, preparsed);
 
-            if (status == 0)
+            var valueCapsLength = (ushort)Math.Max(1, (int)caps.NumberInputValueCaps);
+            var valueCaps = new RawInputInterop.HidpValueCaps[valueCapsLength];
+            var valueStatus = RawInputInterop.HidP_GetValueCaps(RawInputInterop.HidpReportType.Input, valueCaps, ref valueCapsLength, preparsed);
+
+            var estimatedUsageCapacity = EstimateUsageCapacity(buttonCaps, buttonCapsLength);
+            if (estimatedUsageCapacity <= 0)
             {
-                for (var index = 0; index < usageLength; index++)
+                estimatedUsageCapacity = Math.Max(16, (int)caps.NumberInputDataIndices);
+            }
+
+            var diagnostics =
+                $"Caps(UsagePage=0x{caps.UsagePage:X4}, Usage=0x{caps.Usage:X4}, InputLen={caps.InputReportByteLength}, BtnCaps={caps.NumberInputButtonCaps}, ValCaps={caps.NumberInputValueCaps}); " +
+                $"ButtonCapsStatus=0x{buttonStatus:X8}; ValueCapsStatus=0x{valueStatus:X8}; ReportLength={report.Length}";
+
+            if (!TryGetUsagesForPage(preparsed, report, 0x000C, estimatedUsageCapacity, out var usagePageStatus, out var pageUsages))
+            {
+                if (caps.UsagePage != 0x000C &&
+                    TryGetUsagesForPage(preparsed, report, caps.UsagePage, estimatedUsageCapacity, out _, out pageUsages))
                 {
-                    usages.Add(new HidUsage(caps.UsagePage, usageList[index]));
+                    foreach (var usage in pageUsages)
+                    {
+                        usages.Add(new HidUsage(caps.UsagePage, usage, usage == 0));
+                    }
+                }
+                else if (TryDecodeKnownConsumerFallback(device, report, out var fallbackUsage))
+                {
+                    usages.Add(fallbackUsage);
+                    return new HidDecodeResult(usages, $"{diagnostics}; Generic parser status=0x{usagePageStatus:X8}; fallback=VID_3434/PID_0161 report-id 0x04");
+                }
+                else
+                {
+                    return new HidDecodeResult(usages, $"{diagnostics}; HidP_GetUsages status=0x{usagePageStatus:X8}");
                 }
             }
+            else
+            {
+                foreach (var usage in pageUsages)
+                {
+                    usages.Add(new HidUsage(0x000C, usage, usage == 0));
+                }
+            }
+
+            if (usages.Count == 0 && TryDecodeKnownConsumerFallback(device, report, out var emptyFallbackUsage))
+            {
+                usages.Add(emptyFallbackUsage);
+                return new HidDecodeResult(usages, $"{diagnostics}; generic parser returned zero usages; fallback=VID_3434/PID_0161 report-id 0x04");
+            }
+
+            return new HidDecodeResult(usages, diagnostics);
         }
         finally
         {
             Marshal.FreeHGlobal(preparsed);
         }
+    }
 
-        return usages;
+    private static bool TryDecodeKnownConsumerFallback(DeviceSummary device, byte[] report, out HidUsage usage)
+    {
+        usage = default;
+        if (!string.Equals(device.VendorId, "VID_3434", StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(device.ProductId, "PID_0161", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (!ConsumerControlReportDecoder.TryDecodeVid3434Pid0161(report, out var decodedUsage, out var isRelease))
+        {
+            return false;
+        }
+
+        usage = new HidUsage(0x000C, decodedUsage, isRelease);
+        return true;
+    }
+
+    private static bool TryGetUsagesForPage(
+        IntPtr preparsed,
+        byte[] report,
+        ushort usagePage,
+        int estimatedUsageCapacity,
+        out uint status,
+        out List<ushort> usages)
+    {
+        usages = new List<ushort>();
+        var usageListLength = (uint)Math.Clamp(estimatedUsageCapacity, 1, 4096);
+        var usageList = new ushort[usageListLength];
+
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            var length = (uint)usageList.Length;
+            status = RawInputInterop.HidP_GetUsages(
+                RawInputInterop.HidpReportType.Input,
+                usagePage,
+                0,
+                usageList,
+                ref length,
+                preparsed,
+                report,
+                (uint)report.Length);
+
+            if (IsHidpSuccess(status))
+            {
+                for (var index = 0; index < length; index++)
+                {
+                    usages.Add(usageList[index]);
+                }
+
+                return true;
+            }
+
+            if (status == RawInputInterop.HIDP_STATUS_BUFFER_TOO_SMALL && length > usageList.Length)
+            {
+                usageList = new ushort[Math.Min(length, 4096u)];
+                continue;
+            }
+
+            return false;
+        }
+
+        status = RawInputInterop.HIDP_STATUS_BUFFER_TOO_SMALL;
+        return false;
+    }
+
+    private static int EstimateUsageCapacity(RawInputInterop.HidpButtonCaps[] buttonCaps, int count)
+    {
+        var total = 0;
+        for (var index = 0; index < count; index++)
+        {
+            var cap = buttonCaps[index];
+            if (cap.IsRange && cap.RangeUsageMax >= cap.RangeUsageMin)
+            {
+                total += (int)Math.Min(cap.RangeUsageMax - cap.RangeUsageMin + 1, 512u);
+            }
+            else
+            {
+                total++;
+            }
+        }
+
+        return total;
+    }
+
+    private static bool IsHidpSuccess(uint status)
+    {
+        return status == RawInputInterop.HIDP_STATUS_SUCCESS;
     }
 
     private DeviceSummary FindDevice(IntPtr handle)
@@ -448,7 +608,9 @@ internal sealed class RawInputManager : IDisposable
         }
     }
 
-    internal readonly record struct HidUsage(ushort Page, ushort Usage);
+    internal readonly record struct HidUsage(ushort Page, ushort Usage, bool IsRelease = false);
+
+    private readonly record struct HidDecodeResult(List<HidUsage> Usages, string Diagnostics);
 
     internal sealed record DeviceSummary(
         IntPtr DeviceHandle,

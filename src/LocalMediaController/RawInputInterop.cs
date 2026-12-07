@@ -5,8 +5,13 @@ namespace LocalMediaController;
 
 internal static class RawInputInterop
 {
+    internal const int WH_KEYBOARD_LL = 13;
     internal const int WM_INPUT = 0x00FF;
     internal const int WM_INPUT_DEVICE_CHANGE = 0x0219;
+    internal const int WM_KEYDOWN = 0x0100;
+    internal const int WM_KEYUP = 0x0101;
+    internal const int WM_SYSKEYDOWN = 0x0104;
+    internal const int WM_SYSKEYUP = 0x0105;
     internal const int GIDC_ARRIVAL = 1;
     internal const int GIDC_REMOVAL = 2;
     internal const uint RID_INPUT = 0x10000003;
@@ -19,7 +24,9 @@ internal static class RawInputInterop
     internal const uint RIM_TYPEHID = 2;
     internal const uint RIDEV_REMOVE = 0x00000001;
     internal const uint RIDEV_INPUTSINK = 0x00000100;
-    internal const uint RIDEV_DEVNOTIFY = 0x00000001;
+    internal const uint RIDEV_DEVNOTIFY = 0x00002000;
+    internal const uint HIDP_STATUS_SUCCESS = 0x00110000;
+    internal const uint HIDP_STATUS_BUFFER_TOO_SMALL = 0xC0110004;
 
     [StructLayout(LayoutKind.Sequential)]
     internal struct RawInputDevice
@@ -29,6 +36,18 @@ internal static class RawInputInterop
         public uint Flags;
         public IntPtr Window;
     }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct KbdLlHookStruct
+    {
+        public uint VkCode;
+        public uint ScanCode;
+        public uint Flags;
+        public uint Time;
+        public nuint DwExtraInfo;
+    }
+
+    internal delegate IntPtr LowLevelKeyboardProc(int nCode, IntPtr wParam, IntPtr lParam);
 
     [StructLayout(LayoutKind.Sequential)]
     internal struct RawInputDeviceList
@@ -57,6 +76,84 @@ internal static class RawInputInterop
         public ushort NumberFeatureButtonCaps;
         public ushort NumberFeatureValueCaps;
         public ushort NumberFeatureDataIndices;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct HidpButtonCaps
+    {
+        public ushort UsagePage;
+        public byte ReportID;
+        [MarshalAs(UnmanagedType.U1)] public bool IsAlias;
+        public ushort BitField;
+        public ushort LinkCollection;
+        public ushort LinkUsage;
+        public ushort LinkUsagePage;
+        [MarshalAs(UnmanagedType.U1)] public bool IsRange;
+        [MarshalAs(UnmanagedType.U1)] public bool IsStringRange;
+        [MarshalAs(UnmanagedType.U1)] public bool IsDesignatorRange;
+        [MarshalAs(UnmanagedType.U1)] public bool IsAbsolute;
+        [MarshalAs(UnmanagedType.ByValArray, SizeConst = 10)]
+        public uint[] Reserved;
+        public uint NotRangeUsage;
+        public uint NotRangeReserved1;
+        public uint NotRangeStringIndex;
+        public uint NotRangeReserved2;
+        public uint NotRangeDesignatorIndex;
+        public uint NotRangeReserved3;
+        public uint NotRangeDataIndex;
+        public uint NotRangeReserved4;
+        public uint RangeUsageMin;
+        public uint RangeUsageMax;
+        public uint RangeStringMin;
+        public uint RangeStringMax;
+        public uint RangeDesignatorMin;
+        public uint RangeDesignatorMax;
+        public uint RangeDataIndexMin;
+        public uint RangeDataIndexMax;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct HidpValueCaps
+    {
+        public ushort UsagePage;
+        public byte ReportID;
+        [MarshalAs(UnmanagedType.U1)] public bool IsAlias;
+        public ushort BitField;
+        public ushort LinkCollection;
+        public ushort LinkUsage;
+        public ushort LinkUsagePage;
+        [MarshalAs(UnmanagedType.U1)] public bool IsRange;
+        [MarshalAs(UnmanagedType.U1)] public bool IsStringRange;
+        [MarshalAs(UnmanagedType.U1)] public bool IsDesignatorRange;
+        [MarshalAs(UnmanagedType.U1)] public bool IsAbsolute;
+        [MarshalAs(UnmanagedType.U1)] public bool HasNull;
+        public byte Reserved;
+        public ushort BitSize;
+        public ushort ReportCount;
+        [MarshalAs(UnmanagedType.ByValArray, SizeConst = 5)]
+        public ushort[] Reserved2;
+        public uint UnitsExp;
+        public uint Units;
+        public int LogicalMin;
+        public int LogicalMax;
+        public int PhysicalMin;
+        public int PhysicalMax;
+        public uint NotRangeUsage;
+        public uint NotRangeReserved1;
+        public uint NotRangeStringIndex;
+        public uint NotRangeReserved2;
+        public uint NotRangeDesignatorIndex;
+        public uint NotRangeReserved3;
+        public uint NotRangeDataIndex;
+        public uint NotRangeReserved4;
+        public uint RangeUsageMin;
+        public uint RangeUsageMax;
+        public uint RangeStringMin;
+        public uint RangeStringMax;
+        public uint RangeDesignatorMin;
+        public uint RangeDesignatorMax;
+        public uint RangeDataIndexMin;
+        public uint RangeDataIndexMax;
     }
 
     [DllImport("user32.dll", SetLastError = true)]
@@ -88,12 +185,12 @@ internal static class RawInputInterop
         uint headerSize);
 
     [DllImport("hid.dll", SetLastError = true)]
-    internal static extern int HidP_GetCaps(
+    internal static extern uint HidP_GetCaps(
         IntPtr preparsedData,
         out HidpCaps capabilities);
 
     [DllImport("hid.dll", SetLastError = true)]
-    internal static extern int HidP_GetUsages(
+    internal static extern uint HidP_GetUsages(
         HidpReportType reportType,
         ushort usagePage,
         ushort linkCollection,
@@ -102,6 +199,49 @@ internal static class RawInputInterop
         IntPtr preparsedData,
         byte[] report,
         uint reportLength);
+
+    [DllImport("hid.dll", SetLastError = true)]
+    internal static extern uint HidP_GetButtonCaps(
+        HidpReportType reportType,
+        [Out] HidpButtonCaps[] buttonCaps,
+        ref ushort buttonCapsLength,
+        IntPtr preparsedData);
+
+    [DllImport("hid.dll", SetLastError = true)]
+    internal static extern uint HidP_GetValueCaps(
+        HidpReportType reportType,
+        [Out] HidpValueCaps[] valueCaps,
+        ref ushort valueCapsLength,
+        IntPtr preparsedData);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    internal static extern IntPtr SetWindowsHookEx(
+        int idHook,
+        LowLevelKeyboardProc callback,
+        IntPtr module,
+        uint threadId);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool UnhookWindowsHookEx(IntPtr hook);
+
+    [DllImport("user32.dll")]
+    internal static extern IntPtr CallNextHookEx(IntPtr hook, int nCode, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    internal static extern IntPtr GetModuleHandle(string? moduleName);
+
+    [DllImport("user32.dll")]
+    internal static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    internal static extern int GetWindowText(IntPtr window, char[] text, int maxCount);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    internal static extern int GetWindowTextLength(IntPtr window);
+
+    [DllImport("user32.dll")]
+    internal static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
 
     internal enum HidpReportType
     {

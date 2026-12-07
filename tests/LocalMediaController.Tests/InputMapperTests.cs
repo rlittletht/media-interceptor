@@ -63,4 +63,96 @@ public class InputMapperTests
 
         Assert.Equal(["two", "three"], log.Entries);
     }
+
+    [Theory]
+    [InlineData("04E900", 0x00E9, false)]
+    [InlineData("04EA00", 0x00EA, false)]
+    [InlineData("04B600", 0x00B6, false)]
+    [InlineData("04CD00", 0x00CD, false)]
+    [InlineData("04B300", 0x00B3, false)]
+    [InlineData("04B500", 0x00B5, false)]
+    [InlineData("040000", 0x0000, true)]
+    public void ConsumerControlReportDecoderParsesCapturedDeviceReports(string hex, ushort expectedUsage, bool expectedRelease)
+    {
+        var report = Convert.FromHexString(hex);
+
+        var decoded = ConsumerControlReportDecoder.TryDecodeVid3434Pid0161(report, out var usage, out var isRelease);
+
+        Assert.True(decoded);
+        Assert.Equal(expectedUsage, usage);
+        Assert.Equal(expectedRelease, isRelease);
+    }
+
+    [Fact]
+    public void ConsumerControlReportDecoderRejectsUnexpectedReportFormat()
+    {
+        var report = Convert.FromHexString("03E900");
+
+        Assert.False(ConsumerControlReportDecoder.TryDecodeVid3434Pid0161(report, out _, out _));
+    }
+
+    [Theory]
+    [InlineData("msrdc", true)]
+    [InlineData("msrdc.exe", true)]
+    [InlineData("mstsc", true)]
+    [InlineData("mstsc.exe", true)]
+    [InlineData("notepad", false)]
+    [InlineData("", false)]
+    public void IsRdpForegroundProcessRecognizesExpectedNames(string processName, bool expected)
+    {
+        Assert.Equal(expected, KeyboardHookSuppressionPolicy.IsRdpForegroundProcess(processName));
+    }
+
+    [Fact]
+    public void SuppressionPolicyNeverSuppressesNonMediaKeys()
+    {
+        var decision = KeyboardHookSuppressionPolicy.Evaluate(
+            suppressMediaKeys: true,
+            rdpForegroundOnly: true,
+            isTrackedMediaVirtualKey: false,
+            foregroundProcessName: "msrdc");
+
+        Assert.False(decision.Suppress);
+        Assert.Equal("NotMediaVirtualKey", decision.Reason);
+    }
+
+    [Fact]
+    public void SuppressionPolicySuppressesMediaKeysForRdpWhenEnabled()
+    {
+        var decision = KeyboardHookSuppressionPolicy.Evaluate(
+            suppressMediaKeys: true,
+            rdpForegroundOnly: true,
+            isTrackedMediaVirtualKey: true,
+            foregroundProcessName: "mstsc");
+
+        Assert.True(decision.Suppress);
+        Assert.Equal("SuppressedRdpForeground", decision.Reason);
+        Assert.True(decision.IsRdpForeground);
+    }
+
+    [Fact]
+    public void SuppressionPolicyPassesMediaKeysWhenRdpOnlyAndForegroundIsNotRdp()
+    {
+        var decision = KeyboardHookSuppressionPolicy.Evaluate(
+            suppressMediaKeys: true,
+            rdpForegroundOnly: true,
+            isTrackedMediaVirtualKey: true,
+            foregroundProcessName: "notepad");
+
+        Assert.False(decision.Suppress);
+        Assert.Equal("ForegroundNotRdpClient", decision.Reason);
+    }
+
+    [Fact]
+    public void SuppressionPolicySuppressesMediaKeysGloballyWhenRdpOnlyDisabled()
+    {
+        var decision = KeyboardHookSuppressionPolicy.Evaluate(
+            suppressMediaKeys: true,
+            rdpForegroundOnly: false,
+            isTrackedMediaVirtualKey: true,
+            foregroundProcessName: "notepad");
+
+        Assert.True(decision.Suppress);
+        Assert.Equal("SuppressedGlobal", decision.Reason);
+    }
 }

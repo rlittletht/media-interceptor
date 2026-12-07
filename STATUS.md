@@ -1,6 +1,6 @@
 # Status
 
-Current phase: 1 — implemented; awaiting manual Phase 2 validation.
+Current phase: 3 local media action dispatch — implemented; awaiting manual validation.
 
 ## Phase 1 implementation
 - Added `LocalMediaController.slnx`.
@@ -40,7 +40,138 @@ Phase 2 has not been run. Do not infer RDP success from receipt or from this bui
 Record Windows version, RDP client/version, device, focus mode, observed events, local effect, remote effect and duplicate/repeat behavior. Do not include typed text or sensitive device details in shared logs.
 
 ## Next action
-Perform the manual Phase 2 RDP validation locally. Provide sanitized results; do not approve Phase 3 until the results are reviewed.
+Perform manual Phase 3 validation locally with suppression + action dispatch enabled and verify local media/volume outcomes.
+
+## 2026-12-07 Phase 2 validation results (confirmed)
+- With Microsoft Windows App (`msrdc.exe`) maximized/focused and delayed hook reinstall applied:
+  - Raw Input continues receiving physical consumer HID press/release reports.
+  - `WH_KEYBOARD_LL` receives corresponding injected media virtual key events.
+  - Media key-down/key-up suppression works for tested media keys.
+  - Windows App remote volume indicator was no longer shown during physical volume knob operation.
+  - Ordinary keyboard events were passed through.
+  - Raw Input delivery remained unaffected by suppression.
+- Remaining verification item: absence of remote volume indicator was observed; actual remote-side volume level should still be independently confirmed.
+
+## 2026-12-07 Phase 3 implementation update
+- Implemented local media action dispatch architecture:
+  - Raw Input is the only hardware input source for dispatch.
+  - KeyboardHook remains suppression/diagnostic only.
+  - DirectHid remains diagnostic only.
+- Added testable Core contracts and policy:
+  - `ILocalVolumeService`, `ILocalMediaPlaybackService`, `ILocalMediaActionDispatcher`.
+  - Dispatch policy gating (`Enable Local Media Actions`, suppression required, RDP foreground required).
+  - Release-report blocking and duplicate prevention for non-volume actions.
+  - Volume clamping helpers and configurable step support.
+- Added Windows adapters:
+  - NAudio Core Audio volume service (`VolumeUp`, `VolumeDown`, `ToggleMute`, state query).
+  - GSMTC media playback service (`Next`, `Previous`, `PlayPause`, `Stop`) with capability checks.
+- Added async dispatch worker so actions execute outside hook callback and Raw Input window message handling.
+- Added UI features:
+  - `Enable Local Media Actions` checkbox (default off).
+  - Manual test buttons for volume/media commands.
+  - Configurable volume step (`2%` default) and local volume/mute state display.
+- Generic HID decoding remains partially unresolved for the tested device path; scoped fallback for `VID_3434/PID_0161` (`0x04 + little-endian usage16`) remains active.
+
+### Automated validation (Phase 3 update)
+- `dotnet build LocalMediaController.slnx -c Debug` — passed.
+- `dotnet test tests\LocalMediaController.Tests\LocalMediaController.Tests.csproj -c Debug` — passed, 45 tests, 0 failures.
+
+## 2026-12-07 Phase 3 integration-path investigation update
+- Investigated end-to-end execution path from `WM_INPUT` receipt through local action execution for the msrdc-focused scenario where suppression worked but local actions did not execute.
+- Identified concrete implementation defect: `BuildDispatchContext` was executed on the background dispatch worker thread but directly read WPF controls (`EnableLocalMediaActionsCheckBox`, `SuppressMediaKeysCheckBox`), creating an invalid cross-thread UI access point.
+- Applied minimal fix:
+  - Added thread-safe UI configuration snapshots for dispatch gating (`local actions enabled`, `suppression enabled`) updated on UI thread.
+  - Dispatch worker now consumes snapshots without touching WPF controls.
+- Added explicit dispatch-stage diagnostics (unfiltered for visibility, independent of action execution):
+  - candidate mapped,
+  - queue accepted/rejected,
+  - dequeued,
+  - policy inputs,
+  - policy evaluation reason,
+  - execution started,
+  - execution completed (success/failure and reason).
+- Confirmed rejected actions are now logged explicitly.
+- Diagnostic display filters no longer hide dispatch-stage traces because dispatch-stage logs bypass filter checks.
+
+### Automated validation (integration-path fix)
+- `dotnet build LocalMediaController.slnx` — passed.
+- `dotnet test tests\LocalMediaController.Tests\LocalMediaController.Tests.csproj -c Debug` — passed, 46 tests, 0 failures.
+
+### Manual validation required (next)
+- Re-run with msrdc focused and suppression enabled to confirm Raw Input hardware actions now both suppress remote indicator and execute local actions.
+- Capture dispatch-stage diagnostics for at least one successful and one rejected action path.
+
+## 2026-12-07 Phase 2 experimental diagnostics update
+- Updated manual finding: Raw Input background capture works with Microsoft Windows App Remote Desktop maximized and focused.
+- Previous apparent failure was caused by media-only filtering hiding undecoded HID reports.
+- Preserved existing Raw Input diagnostics path and registration behavior.
+- Added `KeyboardHook` experimental capture (`WH_KEYBOARD_LL`) with runtime enable/disable, media/volume VK filtering, key down/up, scan code, hook flags and timestamps.
+- Added `DirectHid` experimental capture with HidSharp:
+  - Enumerates consumer-control HID collections (`UsagePage=0x0C`, `Usage=0x01`).
+  - Supports device selection and open/close of asynchronous report reading.
+  - Logs report hex and decoded usages where parser information is available.
+  - Reports open/read failures (including access denied) via diagnostics/status without process crash.
+- Updated UI with independent mechanism toggles (`RawInput`, `KeyboardHook`, `DirectHid`) and DirectHid device controls.
+- Added per-event capture-source tagging and foreground process/title context to diagnostic entries.
+- Clipboard export and bounded event log behavior remain intact.
+
+## Manual validation gate (required)
+- Validate all three mechanisms while Windows App Remote Desktop is maximized and focused, then in full-screen mode.
+- Record which mechanisms continue receiving media events per device and focus state.
+- Stop before Phase 3; no media action dispatch or suppression is implemented in this update.
+
+## 2026-12-07 HID decode correction update
+- Confirmed captured HID reports for `VID_3434 PID_0161` while delivery remained `RIM_INPUTSINK` and input type `RIM_TYPEHID`:
+  - `04E900` volume up, `04EA00` volume down, `04B600` previous, `04CD00` play/pause, `04B300` fast forward, `04B500` next, `040000` release.
+- Fixed generic HID decoding:
+  - Corrected HID parser success semantics to `HIDP_STATUS_SUCCESS (0x00110000)`.
+  - Added `HidP_GetCaps`, `HidP_GetButtonCaps`, `HidP_GetValueCaps` and `HidP_GetUsages` status diagnostics in hexadecimal.
+  - Added capability summary logging (usage page/usage, input report length, button/value caps counts).
+  - Improved usage-list sizing and retry when `HIDP_STATUS_BUFFER_TOO_SMALL` is returned.
+  - Kept full report parsing (including report ID).
+- Added scoped fallback parser only for `VID_3434/PID_0161` report format (`reportId=0x04`, length 3, little-endian consumer usage).
+- Zero usage is now logged as release/no active usage, not a media action.
+- Added unit tests for all captured reports and release handling.
+
+### Automated validation (HID decode update)
+- `run_build` (solution build) — passed.
+- `dotnet test tests\LocalMediaController.Tests\LocalMediaController.Tests.csproj -c Debug --no-build` — passed, 26 tests, 0 failures.
+
+### Manual validation required (next)
+- Re-run with media-only filter enabled and confirm decoded consumer events are visible for the captured device.
+- Validate `040000` appears as release/no active usage.
+- Validate behavior with Windows App maximized and full-screen; copy sanitized diagnostics into this file.
+
+## 2026-12-07 keyboard hook troubleshooting update
+- Added KeyboardHook runtime diagnostic option to capture all keys (not only media VKs) so hook callback delivery can be verified explicitly.
+- Added first-callback status signal and per-event classification (`TrackedMediaVk` or `NonMediaVk`) in KeyboardHook log lines.
+
+## 2026-12-07 manual finding and hook-reinstall diagnostics update
+- Manual validation confirms `WH_KEYBOARD_LL` callback delivery when capture-all mode is enabled and a normal local application has focus.
+- Manual validation confirms no keyboard hook events while Microsoft Windows App (`msrdc.exe`) is maximized and focused, even as Raw Input continues to receive consumer HID reports.
+- Added keyboard hook reinstallation diagnostics to investigate ordering/timing effects without stealing focus:
+  - Added **Reinstall Keyboard Hook** button.
+  - Added configurable delayed reinstall (default `5` seconds).
+  - Reinstall runs on the same UI thread that owns the hook and message loop.
+  - Reinstall timer does not activate the diagnostic window.
+  - Lifecycle logging now records install/uninstall timestamps, hook/module handles, and Win32 errors.
+  - Reinstall logs include foreground process context at schedule/start time.
+  - Added callback invocation counter display (`Hook callbacks=...`) independent of event filtering.
+
+## 2026-12-07 keyboard hook suppression experiment update
+- Manual validation confirms delayed reinstallation of `WH_KEYBOARD_LL` while `msrdc.exe` is maximized/focused restores media key callback delivery.
+- Observed media VK events after reinstall: `VK_VOLUME_UP (0xAF)` and `VK_VOLUME_DOWN (0xAE)`.
+- Observed scan code: `0x00`.
+- Observed flags:
+  - key-down `0x11` (`LLKHF_EXTENDED | LLKHF_INJECTED`)
+  - key-up `0x91` (`LLKHF_EXTENDED | LLKHF_INJECTED | LLKHF_UP`)
+- Implemented experimental suppression (default OFF):
+  - `Suppress Media Keys` checkbox (off by default).
+  - `RDP Foreground Only` checkbox (on by default).
+  - Suppression applies only to tracked media VK events and returns nonzero from the low-level hook callback for both down/up.
+  - `LLKHF_INJECTED` events are still eligible for suppression.
+  - Ordinary keyboard input is never suppressed.
+  - Per-media-event diagnostics now include suppress/pass decision and reason (`SuppressionDisabled`, `ForegroundNotRdpClient`, `SuppressedRdpForeground`, `SuppressedGlobal`) plus hook foreground process name.
 
 ## 2026-12-07 registration investigation update (ERROR_INVALID_PARAMETER)
 - Investigated Win32 error 87 from `RegisterRawInputDevices` and focused on the existing Phase 1 registration path.
@@ -59,3 +190,17 @@ Perform the manual Phase 2 RDP validation locally. Provide sanitized results; do
 ### Manual validation still required
 - Re-run the WPF app and capture the new per-device registration status lines.
 - Confirm which specific registration (0x01/0x06 or 0x0C/0x01) fails if error 87 persists.
+
+### Follow-up fix
+- Corrected `RIDEV_DEVNOTIFY` constant from `0x00000001` to `0x00002000` (`0x00000001` is `RIDEV_REMOVE`).
+- This resolves the invalid flag combination that caused `RegisterRawInputDevices` to fail with Win32 error 87 for keyboard registration.
+
+### Follow-up stability fix
+- Investigated immediate process termination after successful registration; repro exit code was `-1073740940` (`0xC0000374`, heap corruption).
+- Corrected `RIDI_DEVICE_NAME` buffer allocation in `GetDevicePath`: size returned by Win32 is UTF-16 character count, so allocation must be `size * sizeof(char)` bytes.
+- Updated string extraction to use explicit character length (`size - 1`) to avoid over-read ambiguity.
+
+### Validation (stability fix)
+- `run_build` (solution build) — passed.
+- `dotnet test tests\LocalMediaController.Tests\LocalMediaController.Tests.csproj -c Debug --no-build` — passed, 18 tests, 0 failures.
+- `dotnet run --project src\LocalMediaController\LocalMediaController.csproj -c Debug` launched and remained running (no immediate crash observed during startup window); process then manually stopped.

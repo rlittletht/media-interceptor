@@ -11,6 +11,49 @@ public enum MediaAction
     VolumeDown
 }
 
+public static class KeyboardHookSuppressionPolicy
+{
+    public static SuppressionDecision Evaluate(
+        bool suppressMediaKeys,
+        bool rdpForegroundOnly,
+        bool isTrackedMediaVirtualKey,
+        string? foregroundProcessName)
+    {
+        if (!isTrackedMediaVirtualKey)
+        {
+            return new SuppressionDecision(false, "NotMediaVirtualKey", false);
+        }
+
+        if (!suppressMediaKeys)
+        {
+            return new SuppressionDecision(false, "SuppressionDisabled", IsRdpForegroundProcess(foregroundProcessName));
+        }
+
+        var isRdp = IsRdpForegroundProcess(foregroundProcessName);
+        if (rdpForegroundOnly && !isRdp)
+        {
+            return new SuppressionDecision(false, "ForegroundNotRdpClient", false);
+        }
+
+        return new SuppressionDecision(true, rdpForegroundOnly ? "SuppressedRdpForeground" : "SuppressedGlobal", isRdp);
+    }
+
+    public static bool IsRdpForegroundProcess(string? processName)
+    {
+        if (string.IsNullOrWhiteSpace(processName))
+        {
+            return false;
+        }
+
+        return processName.Equals("msrdc", StringComparison.OrdinalIgnoreCase) ||
+               processName.Equals("msrdc.exe", StringComparison.OrdinalIgnoreCase) ||
+               processName.Equals("mstsc", StringComparison.OrdinalIgnoreCase) ||
+               processName.Equals("mstsc.exe", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public readonly record struct SuppressionDecision(bool Suppress, string Reason, bool IsRdpForeground);
+}
+
 public static class ConsumerUsageMapper
 {
     public static bool TryMap(ushort usagePage, ushort usage, out MediaAction action)
