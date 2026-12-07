@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/LocalMediaController/LocalMediaController.csproj" />
+    <Project Path="src/LocalMediaController.Core/LocalMediaController.Core.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/LocalMediaController.Tests/LocalMediaController.Tests.csproj" />
+  </Folder>
+</Solution>
