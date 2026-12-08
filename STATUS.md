@@ -1,6 +1,6 @@
 # Status
 
-Current phase: 3 local media action dispatch — implemented; awaiting manual validation.
+Current phase: 4 automatic keyboard hook lifecycle management — implemented; awaiting manual validation.
 
 ## Phase 1 implementation
 - Added `LocalMediaController.slnx`.
@@ -104,6 +104,33 @@ Perform manual Phase 3 validation locally with suppression + action dispatch ena
 ## 2026-12-07 Phase 2 experimental diagnostics update
 - Updated manual finding: Raw Input background capture works with Microsoft Windows App Remote Desktop maximized and focused.
 - Previous apparent failure was caused by media-only filtering hiding undecoded HID reports.
+
+## 2026-12-08 Phase 4 implementation update
+- Implemented automatic keyboard hook lifecycle management in the WPF host:
+  - Added foreground monitoring with `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)`.
+  - Added automatic delayed hook reinstall scheduling when foreground moves to RDP (`msrdc`/`mstsc`).
+  - Added cancellation and coalescing behavior for duplicate/changed foreground transitions.
+  - Added foreground re-check guard at timer execution to skip reinstall when context changed.
+  - Preserved existing manual reinstall path and existing suppression/local-action behavior.
+- Added testable lifecycle decision logic in Core:
+  - `HookLifecyclePolicyState`, `HookLifecycleDecision`, and `ForegroundSnapshot`.
+  - Unit coverage for schedule/cancel/coalesce/disabled scenarios.
+- Added UI controls for automatic lifecycle management:
+  - `Enable Automatic Hook Management` (default off).
+  - `Automatic Hook Reinstall Delay (ms)` (default `250`).
+
+### Automated validation (Phase 4 update)
+- `dotnet build LocalMediaController.slnx` — passed.
+- `dotnet test` (`Project=LocalMediaController.Tests`) — passed, 52 tests, 0 failures.
+
+### Manual validation required (gate)
+- Validate on local machine with `msrdc` and/or `mstsc` focused:
+  1. Enable `KeyboardHook`, `Suppress Media Keys`, and `Enable Automatic Hook Management`.
+  2. Switch between non-RDP and RDP foreground windows.
+  3. Confirm lifecycle diagnostics show schedule/cancel/coalesce/reinstall transitions.
+  4. Confirm reinstall is skipped when foreground changes before timer fires.
+  5. Confirm local media action behavior remains unchanged from Phase 3 policy.
+- Do not mark Phase 4 verified until these manual checks are completed by the user.
 - Preserved existing Raw Input diagnostics path and registration behavior.
 - Added `KeyboardHook` experimental capture (`WH_KEYBOARD_LL`) with runtime enable/disable, media/volume VK filtering, key down/up, scan code, hook flags and timestamps.
 - Added `DirectHid` experimental capture with HidSharp:

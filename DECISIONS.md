@@ -33,5 +33,9 @@
 | Gate Raw Input dispatch on suppression-enabled + RDP-foreground + explicit local-action enable | Reduces unintended local actions outside intended RDP scenario while keeping manual testing possible | Implemented for initial policy |
 | Keep keyboard hook/direct HID out of action dispatch | Hook is suppression/diagnostic only; DirectHid remains diagnostic only per phase scope | Implemented |
 | Keep hook precedence as a known limitation | Successful suppression was observed after delayed reinstall, but precedence is not guaranteed in all timing states | Documented limitation |
+| Add automatic hook lifecycle management via foreground WinEvent monitoring | Reduces manual reinstall timing dependency by scheduling delayed reinstall only for RDP foreground transitions, with cancellation/coalescing guards | Implemented in Phase 4 |
+| Keep automatic lifecycle opt-in and default off | Preserves explicit user control and avoids changing baseline behavior without operator intent | Implemented in Phase 4 |
+| Evaluate lifecycle transitions through Core policy state | Makes schedule/cancel/coalesce behavior deterministic and unit-testable independent of WPF threading and Win32 callback timing | Implemented in Phase 4 |
+| Re-check foreground at timer execution before reinstall | Prevents stale reinstall actions when focus changes before delayed execution | Implemented in Phase 4 |
 
 Add dated entries for implementation choices, alternatives and evidence. Do not mark hypotheses verified without test results.

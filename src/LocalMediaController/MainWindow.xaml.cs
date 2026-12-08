@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows;
 using System.Windows.Interop;
@@ -20,7 +21,12 @@ public partial class MainWindow : Window
     private readonly ILocalMediaPlaybackService _mediaPlaybackService;
     private readonly ILocalMediaActionDispatcher _localActionDispatcher;
     private readonly MediaActionDispatchWorker _dispatchWorker;
+    private readonly HookLifecyclePolicyState _hookLifecyclePolicyState = new();
     private DispatcherTimer? _keyboardHookReinstallTimer;
+    private DispatcherTimer? _automaticHookReinstallTimer;
+    private RawInputInterop.WinEventProc? _foregroundEventCallback;
+    private IntPtr _foregroundEventHook;
+    private ForegroundSnapshot? _pendingAutomaticReinstallTarget;
     private bool _initializingUi;
     private volatile bool _localActionsEnabledSnapshot;
     private volatile bool _suppressionEnabledSnapshot;
@@ -186,6 +192,72 @@ public partial class MainWindow : Window
         }
 
         return VolumeMath.ClampStep(percent / 100f);
+    }
+
+    private void UpdateDispatchConfigurationSnapshot()
+    {
+        Volatile.Write(ref _localActionsEnabledSnapshot, EnableLocalMediaActionsCheckBox.IsChecked == true);
+        Volatile.Write(ref _suppressionEnabledSnapshot, SuppressMediaKeysCheckBox.IsChecked == true);
+    }
+
+    private void ApplyKeyboardHookOptions()
+    {
+        _keyboardHookDiagnostics.CaptureAllKeys = KeyboardHookAllKeysCheckBox.IsChecked == true;
+        _keyboardHookDiagnostics.SuppressMediaKeys = SuppressMediaKeysCheckBox.IsChecked == true;
+        _keyboardHookDiagnostics.RdpForegroundOnly = RdpForegroundOnlyCheckBox.IsChecked != false;
+    }
+
+    private void ReinstallKeyboardHook_Click(object sender, RoutedEventArgs e)
+    {
+        if (!int.TryParse(KeyboardHookReinstallDelaySecondsTextBox.Text.Trim(), out var delaySeconds) || delaySeconds < 0)
+        {
+            SetStatus("KeyboardHook reinstall delay must be a non-negative integer number of seconds");
+            return;
+        }
+
+        if (KeyboardHookEnabledCheckBox.IsChecked != true)
+        {
+            SetStatus("Enable KeyboardHook before scheduling reinstall");
+            return;
+        }
+
+        _keyboardHookReinstallTimer?.Stop();
+        _keyboardHookReinstallTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher)
+        {
+            Interval = TimeSpan.FromSeconds(delaySeconds)
+        };
+        _keyboardHookReinstallTimer.Tick += KeyboardHookReinstallTimer_Tick;
+        _keyboardHookReinstallTimer.Start();
+
+        var foreground = GetForegroundWindowSummary();
+        QueueDiagnostic($"{DateTimeOffset.Now:O} | KeyboardHookLifecycle | reinstall scheduled | delay={delaySeconds}s | foreground={foreground}");
+        SetStatus($"KeyboardHook reinstall scheduled in {delaySeconds} second(s)");
+    }
+
+    private void KeyboardHookReinstallTimer_Tick(object? sender, EventArgs e)
+    {
+        if (_keyboardHookReinstallTimer is null)
+        {
+            return;
+        }
+
+        _keyboardHookReinstallTimer.Stop();
+        _keyboardHookReinstallTimer.Tick -= KeyboardHookReinstallTimer_Tick;
+        _keyboardHookReinstallTimer = null;
+
+        var foreground = GetForegroundWindowSummary();
+        QueueDiagnostic($"{DateTimeOffset.Now:O} | KeyboardHookLifecycle | reinstall starting | foreground={foreground}");
+
+        try
+        {
+            _keyboardHookDiagnostics.Reinstall();
+            SetStatus("KeyboardHook reinstalled");
+        }
+        catch (Exception exception)
+        {
+            QueueDiagnostic($"{DateTimeOffset.Now:O} | KeyboardHookLifecycle | reinstall failed | error={exception.Message}");
+            SetStatus($"KeyboardHook reinstall failed: {exception.Message}");
+        }
     }
 
     private void AddKeyboardHookDiagnostic(KeyboardHookDiagnostics.HookDiagnosticEvent diagnostic)
@@ -387,69 +459,248 @@ public partial class MainWindow : Window
             : "Local media actions disabled");
     }
 
-    private void UpdateDispatchConfigurationSnapshot()
+    private void AutomaticHookManagementChanged(object sender, RoutedEventArgs e)
     {
-        Volatile.Write(ref _localActionsEnabledSnapshot, EnableLocalMediaActionsCheckBox.IsChecked == true);
-        Volatile.Write(ref _suppressionEnabledSnapshot, SuppressMediaKeysCheckBox.IsChecked == true);
-    }
-
-    private void ApplyKeyboardHookOptions()
-    {
-        _keyboardHookDiagnostics.CaptureAllKeys = KeyboardHookAllKeysCheckBox.IsChecked == true;
-        _keyboardHookDiagnostics.SuppressMediaKeys = SuppressMediaKeysCheckBox.IsChecked == true;
-        _keyboardHookDiagnostics.RdpForegroundOnly = RdpForegroundOnlyCheckBox.IsChecked != false;
-    }
-
-    private void ReinstallKeyboardHook_Click(object sender, RoutedEventArgs e)
-    {
-        if (!int.TryParse(KeyboardHookReinstallDelaySecondsTextBox.Text.Trim(), out var delaySeconds) || delaySeconds < 0)
+        if (_initializingUi)
         {
-            SetStatus("KeyboardHook reinstall delay must be a non-negative integer number of seconds");
+            return;
+        }
+
+        if (EnableAutomaticHookManagementCheckBox.IsChecked == true)
+        {
+            StartAutomaticHookManagement();
+        }
+        else
+        {
+            StopAutomaticHookManagement("AutomaticManagementDisabledByUser");
+        }
+    }
+
+    private void StartAutomaticHookManagement()
+    {
+        if (_foregroundEventHook != IntPtr.Zero)
+        {
+            return;
+        }
+
+        _foregroundEventCallback = ForegroundWinEventCallback;
+        _foregroundEventHook = RawInputInterop.SetWinEventHook(
+            RawInputInterop.EVENT_SYSTEM_FOREGROUND,
+            RawInputInterop.EVENT_SYSTEM_FOREGROUND,
+            IntPtr.Zero,
+            _foregroundEventCallback,
+            0,
+            0,
+            RawInputInterop.WINEVENT_OUTOFCONTEXT | RawInputInterop.WINEVENT_SKIPOWNPROCESS);
+
+        if (_foregroundEventHook == IntPtr.Zero)
+        {
+            var error = Marshal.GetLastPInvokeError();
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AutoHookLifecycle | stage=HookInstallFailed | win32=0x{error:X8}");
+            SetStatus($"Automatic hook management failed to start (Win32 {error})");
+            _foregroundEventCallback = null;
+            return;
+        }
+
+        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AutoHookLifecycle | stage=HookInstalled | handle=0x{_foregroundEventHook.ToInt64():X}");
+        SetStatus("Automatic hook management enabled");
+    }
+
+    private void StopAutomaticHookManagement(string reason)
+    {
+        CancelAutomaticReinstall($"Cancelled:{reason}");
+
+        if (_foregroundEventHook != IntPtr.Zero)
+        {
+            var hook = _foregroundEventHook;
+            _foregroundEventHook = IntPtr.Zero;
+            if (!RawInputInterop.UnhookWinEvent(hook))
+            {
+                var error = Marshal.GetLastPInvokeError();
+                QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AutoHookLifecycle | stage=HookUninstallFailed | handle=0x{hook.ToInt64():X} | win32=0x{error:X8}");
+            }
+            else
+            {
+                QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AutoHookLifecycle | stage=HookUninstalled | handle=0x{hook.ToInt64():X}");
+            }
+        }
+
+        _foregroundEventCallback = null;
+        SetStatus("Automatic hook management disabled");
+    }
+
+    private void ForegroundWinEventCallback(
+        IntPtr winEventHook,
+        uint eventType,
+        IntPtr hwnd,
+        int idObject,
+        int idChild,
+        uint eventThread,
+        uint eventTime)
+    {
+        if (eventType != RawInputInterop.EVENT_SYSTEM_FOREGROUND)
+        {
+            return;
+        }
+
+        Dispatcher.BeginInvoke(DispatcherPriority.Background, () => HandleForegroundChanged(hwnd));
+    }
+
+    private void HandleForegroundChanged(IntPtr hwnd)
+    {
+        if (!TryCreateForegroundSnapshot(hwnd, out var snapshot))
+        {
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AutoHookLifecycle | stage=ForegroundIgnored | reason=ProcessUnavailable");
+            return;
+        }
+
+        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AutoHookLifecycle | stage=ForegroundChanged | process={snapshot.ProcessName} | hwnd=0x{snapshot.WindowHandle:X} | isRdp={snapshot.IsRdpClient}");
+
+        var decision = _hookLifecyclePolicyState.EvaluateForegroundChange(
+            EnableAutomaticHookManagementCheckBox.IsChecked == true,
+            KeyboardHookEnabledCheckBox.IsChecked == true,
+            snapshot,
+            ParseAutomaticHookDelayMilliseconds());
+
+        if (decision.CancelPendingReinstall)
+        {
+            CancelAutomaticReinstall($"Policy:{decision.Reason}");
+        }
+
+        if (decision.ScheduleReinstall)
+        {
+            ScheduleAutomaticReinstall(decision);
+        }
+        else if (decision.Reason == "CoalescedDuplicateForeground")
+        {
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AutoHookLifecycle | stage=ForegroundCoalesced | key={snapshot.Key}");
+        }
+    }
+
+    private void ScheduleAutomaticReinstall(HookLifecycleDecision decision)
+    {
+        CancelAutomaticReinstall("Reschedule");
+
+        _pendingAutomaticReinstallTarget = decision.Foreground;
+        _automaticHookReinstallTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher)
+        {
+            Interval = TimeSpan.FromMilliseconds(Math.Max(0, decision.DelayMilliseconds))
+        };
+        _automaticHookReinstallTimer.Tick += AutomaticHookReinstallTimer_Tick;
+        _automaticHookReinstallTimer.Start();
+
+        QueueDispatchDiagnostic(
+            $"{DateTimeOffset.Now:O} | AutoHookLifecycle | stage=ReinstallScheduled | reason={decision.Reason} | delayMs={decision.DelayMilliseconds} | process={decision.Foreground.ProcessName} | hwnd=0x{decision.Foreground.WindowHandle:X}");
+    }
+
+    private void CancelAutomaticReinstall(string reason)
+    {
+        if (_automaticHookReinstallTimer is null)
+        {
+            return;
+        }
+
+        _automaticHookReinstallTimer.Stop();
+        _automaticHookReinstallTimer.Tick -= AutomaticHookReinstallTimer_Tick;
+        _automaticHookReinstallTimer = null;
+        _pendingAutomaticReinstallTarget = null;
+        _hookLifecyclePolicyState.MarkPendingConsumed();
+
+        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AutoHookLifecycle | stage=ReinstallCancelled | reason={reason}");
+    }
+
+    private void AutomaticHookReinstallTimer_Tick(object? sender, EventArgs e)
+    {
+        if (_automaticHookReinstallTimer is null)
+        {
+            return;
+        }
+
+        _automaticHookReinstallTimer.Stop();
+        _automaticHookReinstallTimer.Tick -= AutomaticHookReinstallTimer_Tick;
+        _automaticHookReinstallTimer = null;
+
+        var target = _pendingAutomaticReinstallTarget;
+        _pendingAutomaticReinstallTarget = null;
+        _hookLifecyclePolicyState.MarkPendingConsumed();
+
+        if (target is null)
+        {
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AutoHookLifecycle | stage=ReinstallSkipped | reason=NoPendingTarget");
+            return;
+        }
+
+        if (!TryCreateForegroundSnapshot(RawInputInterop.GetForegroundWindow(), out var currentForeground))
+        {
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AutoHookLifecycle | stage=ReinstallSkipped | reason=CurrentForegroundUnavailable");
+            return;
+        }
+
+        if (!currentForeground.IsRdpClient)
+        {
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AutoHookLifecycle | stage=ReinstallSkipped | reason=ForegroundNoLongerRdp | process={currentForeground.ProcessName}");
+            return;
+        }
+
+        if (currentForeground.Key != target.Value.Key)
+        {
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AutoHookLifecycle | stage=ReinstallSkipped | reason=ForegroundChanged | expected={target.Value.Key} | actual={currentForeground.Key}");
             return;
         }
 
         if (KeyboardHookEnabledCheckBox.IsChecked != true)
         {
-            SetStatus("Enable KeyboardHook before scheduling reinstall");
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AutoHookLifecycle | stage=ReinstallSkipped | reason=KeyboardHookDisabled");
             return;
         }
-
-        _keyboardHookReinstallTimer?.Stop();
-        _keyboardHookReinstallTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher)
-        {
-            Interval = TimeSpan.FromSeconds(delaySeconds)
-        };
-        _keyboardHookReinstallTimer.Tick += KeyboardHookReinstallTimer_Tick;
-        _keyboardHookReinstallTimer.Start();
-
-        var foreground = GetForegroundWindowSummary();
-        QueueDiagnostic($"{DateTimeOffset.Now:O} | KeyboardHookLifecycle | reinstall scheduled | delay={delaySeconds}s | foreground={foreground}");
-        SetStatus($"KeyboardHook reinstall scheduled in {delaySeconds} second(s)");
-    }
-
-    private void KeyboardHookReinstallTimer_Tick(object? sender, EventArgs e)
-    {
-        if (_keyboardHookReinstallTimer is null)
-        {
-            return;
-        }
-
-        _keyboardHookReinstallTimer.Stop();
-        _keyboardHookReinstallTimer.Tick -= KeyboardHookReinstallTimer_Tick;
-        _keyboardHookReinstallTimer = null;
-
-        var foreground = GetForegroundWindowSummary();
-        QueueDiagnostic($"{DateTimeOffset.Now:O} | KeyboardHookLifecycle | reinstall starting | foreground={foreground}");
 
         try
         {
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AutoHookLifecycle | stage=ReinstallStarting | process={currentForeground.ProcessName} | hwnd=0x{currentForeground.WindowHandle:X}");
             _keyboardHookDiagnostics.Reinstall();
-            SetStatus("KeyboardHook reinstalled");
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AutoHookLifecycle | stage=ReinstallCompleted | process={currentForeground.ProcessName} | hwnd=0x{currentForeground.WindowHandle:X}");
         }
         catch (Exception exception)
         {
-            QueueDiagnostic($"{DateTimeOffset.Now:O} | KeyboardHookLifecycle | reinstall failed | error={exception.Message}");
-            SetStatus($"KeyboardHook reinstall failed: {exception.Message}");
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AutoHookLifecycle | stage=ReinstallFailed | error={exception.Message}");
+            SetStatus($"Automatic hook reinstall failed: {exception.Message}");
+        }
+    }
+
+    private int ParseAutomaticHookDelayMilliseconds()
+    {
+        if (!int.TryParse(AutomaticHookReinstallDelayMsTextBox.Text.Trim(), out var delay) || delay < 0)
+        {
+            return 250;
+        }
+
+        return delay;
+    }
+
+    private bool TryCreateForegroundSnapshot(IntPtr hwnd, out ForegroundSnapshot snapshot)
+    {
+        snapshot = default;
+        var handle = hwnd == IntPtr.Zero ? RawInputInterop.GetForegroundWindow() : hwnd;
+        if (handle == IntPtr.Zero)
+        {
+            return false;
+        }
+
+        RawInputInterop.GetWindowThreadProcessId(handle, out var processId);
+        if (processId == 0)
+        {
+            return false;
+        }
+
+        try
+        {
+            var processName = Process.GetProcessById((int)processId).ProcessName;
+            snapshot = new ForegroundSnapshot(processName, handle);
+            return true;
+        }
+        catch
+        {
+            return false;
         }
     }
 
@@ -616,6 +867,22 @@ public partial class MainWindow : Window
             _keyboardHookReinstallTimer.Tick -= KeyboardHookReinstallTimer_Tick;
             _keyboardHookReinstallTimer = null;
         }
+
+        if (_automaticHookReinstallTimer is not null)
+        {
+            _automaticHookReinstallTimer.Stop();
+            _automaticHookReinstallTimer.Tick -= AutomaticHookReinstallTimer_Tick;
+            _automaticHookReinstallTimer = null;
+        }
+
+        if (_foregroundEventHook != IntPtr.Zero)
+        {
+            var hook = _foregroundEventHook;
+            _foregroundEventHook = IntPtr.Zero;
+            _ = RawInputInterop.UnhookWinEvent(hook);
+        }
+
+        _foregroundEventCallback = null;
 
         _batchTimer.Stop();
         _dispatchWorker.Dispose();
