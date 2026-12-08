@@ -3,7 +3,7 @@ using Windows.Media.Control;
 
 namespace LocalMediaController;
 
-internal sealed class GsmtcMediaPlaybackService : ILocalMediaPlaybackService, ILocalMediaSessionDiagnostics
+internal sealed class GsmtcMediaPlaybackService : ILocalMediaPlaybackService, ILocalMediaSessionDiagnostics, IGsmtcPlaybackBackend
 {
     private readonly Action<string>? _diagnostic;
     private readonly SemaphoreSlim _sessionManagerGate = new(1, 1);
@@ -19,6 +19,65 @@ internal sealed class GsmtcMediaPlaybackService : ILocalMediaPlaybackService, IL
 
     public async Task<OperationResult> ExecuteAsync(MediaAction action, CancellationToken cancellationToken)
     {
+        return await ExecuteCurrentSessionAsync(action, cancellationToken);
+    }
+
+    public async Task<GsmtcDiscoveryResult> DiscoverAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            var manager = await EnsureSessionManagerAsync(cancellationToken);
+            var sessions = manager.GetSessions();
+            var currentSession = manager.GetCurrentSession();
+            var current = currentSession?.SourceAppUserModelId;
+            Log($"SessionDiscovery | count={sessions.Count} | current={current ?? "(null)"}");
+
+            if (sessions.Count == 0)
+            {
+                return new GsmtcDiscoveryResult(
+                    GsmtcDiscoveryState.NoSessions,
+                    0,
+                    null,
+                    null);
+            }
+
+            if (currentSession is null)
+            {
+                return new GsmtcDiscoveryResult(
+                    GsmtcDiscoveryState.SessionsWithoutCurrent,
+                    sessions.Count,
+                    null,
+                    null);
+            }
+
+            return new GsmtcDiscoveryResult(
+                GsmtcDiscoveryState.HasCurrentSession,
+                sessions.Count,
+                currentSession.SourceAppUserModelId,
+                null);
+        }
+        catch (InvalidOperationException exception)
+        {
+            Log($"SessionManagerInitializationFailed | error={exception.Message}");
+            return new GsmtcDiscoveryResult(
+                GsmtcDiscoveryState.DiscoveryFailed,
+                0,
+                null,
+                exception.Message);
+        }
+        catch (Exception exception)
+        {
+            Log($"SessionDiscoveryException | error={exception.Message}");
+            return new GsmtcDiscoveryResult(
+                GsmtcDiscoveryState.DiscoveryFailed,
+                0,
+                null,
+                exception.Message);
+        }
+    }
+
+    public async Task<OperationResult> ExecuteCurrentSessionAsync(MediaAction action, CancellationToken cancellationToken)
+    {
         try
         {
             var manager = await EnsureSessionManagerAsync(cancellationToken);
@@ -26,7 +85,20 @@ internal sealed class GsmtcMediaPlaybackService : ILocalMediaPlaybackService, IL
             Log($"SessionDiscovery | count={sessions.Count}");
             if (sessions.Count == 0)
             {
-                return OperationResult.Fail("No registered media sessions");
+                return OperationResult.Fail(
+                    "No registered media sessions",
+                    BuildGsmtcDetails(
+                        action,
+                        "NoRegisteredSessions",
+                        commandAttempted: false,
+                        commandAccepted: false,
+                        PlaybackConfirmationKind.None,
+                        null,
+                        sessions.Count,
+                        null,
+                        null,
+                        null,
+                        null));
             }
 
             var currentSession = manager.GetCurrentSession();
@@ -35,7 +107,20 @@ internal sealed class GsmtcMediaPlaybackService : ILocalMediaPlaybackService, IL
 
             if (currentSession is null)
             {
-                return OperationResult.Fail("No active media session");
+                return OperationResult.Fail(
+                    "No active media session",
+                    BuildGsmtcDetails(
+                        action,
+                        "RegisteredSessionsWithoutCurrent",
+                        commandAttempted: false,
+                        commandAccepted: false,
+                        PlaybackConfirmationKind.None,
+                        null,
+                        sessions.Count,
+                        null,
+                        null,
+                        null,
+                        null));
             }
 
             Log($"SelectedSession | reason=CurrentSession | source={currentSession.SourceAppUserModelId}");
@@ -49,27 +134,79 @@ internal sealed class GsmtcMediaPlaybackService : ILocalMediaPlaybackService, IL
             var controls = session.GetPlaybackInfo()?.Controls;
             if (controls is null)
             {
-                return OperationResult.Fail("Media session controls unavailable");
+                return OperationResult.Fail(
+                    "Media session controls unavailable",
+                    BuildGsmtcDetails(
+                        action,
+                        "CurrentSessionControlsUnavailable",
+                        commandAttempted: false,
+                        commandAccepted: false,
+                        PlaybackConfirmationKind.None,
+                        session.SourceAppUserModelId,
+                        sessions.Count,
+                        null,
+                        null,
+                        null,
+                        null));
             }
 
             return action switch
             {
-                MediaAction.Next => await ExecuteOperationAsync(controls.IsNextEnabled, async () => await session.TrySkipNextAsync(), "Next"),
-                MediaAction.Previous => await ExecuteOperationAsync(controls.IsPreviousEnabled, async () => await session.TrySkipPreviousAsync(), "Previous"),
-                MediaAction.PlayPause => await ExecutePlayPauseAsync(session, controls.IsPlayPauseToggleEnabled),
-                MediaAction.Stop => await ExecuteOperationAsync(controls.IsStopEnabled, async () => await session.TryStopAsync(), "Stop"),
-                _ => OperationResult.Fail($"Unsupported media action {action}")
+                MediaAction.Next => await ExecuteOperationAsync(controls.IsNextEnabled, async () => await session.TrySkipNextAsync(), "Next", action, session, sessions.Count),
+                MediaAction.Previous => await ExecuteOperationAsync(controls.IsPreviousEnabled, async () => await session.TrySkipPreviousAsync(), "Previous", action, session, sessions.Count),
+                MediaAction.PlayPause => await ExecutePlayPauseAsync(session, controls.IsPlayPauseToggleEnabled, action, sessions.Count),
+                MediaAction.Stop => await ExecuteOperationAsync(controls.IsStopEnabled, async () => await session.TryStopAsync(), "Stop", action, session, sessions.Count),
+                _ => OperationResult.Fail(
+                    $"Unsupported media action {action}",
+                    BuildGsmtcDetails(
+                        action,
+                        "UnsupportedMediaAction",
+                        commandAttempted: false,
+                        commandAccepted: false,
+                        PlaybackConfirmationKind.None,
+                        session.SourceAppUserModelId,
+                        sessions.Count,
+                        null,
+                        null,
+                        null,
+                        null))
             };
         }
         catch (InvalidOperationException exception)
         {
             Log($"SessionManagerInitializationFailed | error={exception.Message}");
-            return OperationResult.Fail($"Session manager initialization failed: {exception.Message}");
+            return OperationResult.Fail(
+                $"Session manager initialization failed: {exception.Message}",
+                BuildGsmtcDetails(
+                    action,
+                    "SessionManagerInitializationFailed",
+                    commandAttempted: false,
+                    commandAccepted: false,
+                    PlaybackConfirmationKind.None,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null));
         }
         catch (Exception exception)
         {
             Log($"SessionDiscoveryException | error={exception.Message}");
-            return OperationResult.Fail($"Media action {action} failed: {exception.Message}");
+            return OperationResult.Fail(
+                $"Media action {action} failed: {exception.Message}",
+                BuildGsmtcDetails(
+                    action,
+                    "SessionDiscoveryException",
+                    commandAttempted: false,
+                    commandAccepted: false,
+                    PlaybackConfirmationKind.None,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null));
         }
     }
 
@@ -243,31 +380,105 @@ internal sealed class GsmtcMediaPlaybackService : ILocalMediaPlaybackService, IL
         _diagnostic?.Invoke($"{DateTimeOffset.Now:O} | LocalMediaSessions | {message}");
     }
 
-    private static async Task<OperationResult> ExecuteOperationAsync(bool supported, Func<Task<bool>> operation, string actionName)
+    private static async Task<OperationResult> ExecuteOperationAsync(
+        bool supported,
+        Func<Task<bool>> operation,
+        string actionName,
+        MediaAction action,
+        GlobalSystemMediaTransportControlsSession session,
+        int sessionCount)
     {
         if (!supported)
         {
-
-            return OperationResult.Fail($"{actionName} not supported by current session");
+            return OperationResult.Fail(
+                $"{actionName} not supported by current session",
+                BuildGsmtcDetails(
+                    action,
+                    "CurrentSessionUnsupportedAction",
+                    commandAttempted: false,
+                    commandAccepted: false,
+                    PlaybackConfirmationKind.None,
+                    session.SourceAppUserModelId,
+                    sessionCount,
+                    null,
+                    null,
+                    null,
+                    null));
         }
 
         var result = await operation();
         return result
-            ? OperationResult.Ok($"{actionName} executed")
-            : OperationResult.Fail($"{actionName} rejected by selected session");
+            ? OperationResult.Ok(
+                $"{actionName} executed",
+                BuildGsmtcDetails(
+                    action,
+                    "CurrentSessionAvailable",
+                    commandAttempted: true,
+                    commandAccepted: true,
+                    PlaybackConfirmationKind.Confirmed,
+                    session.SourceAppUserModelId,
+                    sessionCount,
+                    null,
+                    null,
+                    null,
+                    null))
+            : OperationResult.Fail(
+                $"{actionName} rejected by selected session",
+                BuildGsmtcDetails(
+                    action,
+                    "CurrentSessionRejectedAction",
+                    commandAttempted: true,
+                    commandAccepted: false,
+                    PlaybackConfirmationKind.None,
+                    session.SourceAppUserModelId,
+                    sessionCount,
+                    null,
+                    null,
+                    null,
+                    null));
     }
 
-    private static async Task<OperationResult> ExecutePlayPauseAsync(GlobalSystemMediaTransportControlsSession session, bool supported)
+    private static async Task<OperationResult> ExecutePlayPauseAsync(
+        GlobalSystemMediaTransportControlsSession session,
+        bool supported,
+        MediaAction action,
+        int sessionCount)
     {
         if (!supported)
         {
-            return OperationResult.Fail("PlayPause not supported by current session");
+            return OperationResult.Fail(
+                "PlayPause not supported by current session",
+                BuildGsmtcDetails(
+                    action,
+                    "CurrentSessionUnsupportedAction",
+                    commandAttempted: false,
+                    commandAccepted: false,
+                    PlaybackConfirmationKind.None,
+                    session.SourceAppUserModelId,
+                    sessionCount,
+                    null,
+                    null,
+                    null,
+                    null));
         }
 
         var result = await session.TryTogglePlayPauseAsync();
         if (!result)
         {
-            return OperationResult.Fail("PlayPause rejected by selected session");
+            return OperationResult.Fail(
+                "PlayPause rejected by selected session",
+                BuildGsmtcDetails(
+                    action,
+                    "CurrentSessionRejectedAction",
+                    commandAttempted: true,
+                    commandAccepted: false,
+                    PlaybackConfirmationKind.None,
+                    session.SourceAppUserModelId,
+                    sessionCount,
+                    null,
+                    null,
+                    null,
+                    null));
         }
 
         var playbackStatus = session.GetPlaybackInfo()?.PlaybackStatus;
@@ -279,6 +490,54 @@ internal sealed class GsmtcMediaPlaybackService : ILocalMediaPlaybackService, IL
             _ => "Toggled"
         };
 
-        return OperationResult.Ok($"PlayPause executed ({statusText})");
+        return OperationResult.Ok(
+            $"PlayPause executed ({statusText})",
+            BuildGsmtcDetails(
+                action,
+                "CurrentSessionAvailable",
+                commandAttempted: true,
+                commandAccepted: true,
+                PlaybackConfirmationKind.Confirmed,
+                session.SourceAppUserModelId,
+                sessionCount,
+                statusText,
+                null,
+                null,
+                null));
+    }
+
+    private static PlaybackExecutionDetails BuildGsmtcDetails(
+        MediaAction action,
+        string selectionReason,
+        bool commandAttempted,
+        bool commandAccepted,
+        PlaybackConfirmationKind confirmation,
+        string? sourceApplication,
+        int? gsmtcSessionCount,
+        string? playbackState,
+        string? mediaTitle,
+        string? mediaArtist,
+        string? mediaAlbum)
+    {
+        return new PlaybackExecutionDetails(
+            PlaybackBackendKind.Gsmtc,
+            selectionReason,
+            action.ToString(),
+            commandAttempted,
+            commandAccepted,
+            confirmation,
+            sourceApplication,
+            playbackState,
+            mediaTitle,
+            mediaArtist,
+            mediaAlbum,
+            gsmtcSessionCount,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null);
     }
 }

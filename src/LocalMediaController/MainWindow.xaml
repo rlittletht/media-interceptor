@@ -102,7 +102,7 @@
                         <ComboBoxItem Content="SendInput Synthetic"/>
                     </ComboBox>
                     <TextBlock Text="Delay (s)" VerticalAlignment="Center" Margin="0,0,6,0"/>
-                    <TextBox x:Name="AppCommandDelaySecondsTextBox" Width="48" Margin="0,0,10,0" Text="5"/>
+                    <TextBox x:Name="AppCommandDelaySecondsTextBox" Width="48" Margin="0,0,10,0" Text="0"/>
                     <TextBlock Text="Synthetic handling" VerticalAlignment="Center" Margin="0,0,6,0"/>
                     <ComboBox x:Name="SyntheticMediaHandlingModeComboBox" Width="220" Margin="0,0,10,0" SelectedIndex="0" SelectionChanged="SyntheticMediaHandlingModeChanged">
                         <ComboBoxItem Content="Apply normal suppression policy"/>

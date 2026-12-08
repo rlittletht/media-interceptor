@@ -20,6 +20,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\LocalMediaController.Core\LocalMediaController.Core.csproj" />
+    <ProjectReference Include="..\..\src\LocalMediaController\LocalMediaController.csproj" />
   </ItemGroup>
 
 </Project>

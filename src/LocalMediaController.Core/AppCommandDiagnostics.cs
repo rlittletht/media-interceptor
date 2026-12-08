@@ -90,6 +90,33 @@ public static class AppCommandDiagnostics
         return (nint)((virtualKey << 16) | modifiers);
     }
 
+    public static bool TryGetPandoraHotKeyCommand(MediaAction action, out int hotKeyId, out ushort virtualKey, out nint lParam)
+    {
+        switch (action)
+        {
+            case MediaAction.PlayPause:
+                hotKeyId = 0;
+                virtualKey = 0x00B3;
+                lParam = EncodeHotKeyLParam(0, virtualKey);
+                return true;
+            case MediaAction.Next:
+                hotKeyId = 1;
+                virtualKey = 0x00B0;
+                lParam = EncodeHotKeyLParam(0, virtualKey);
+                return true;
+            case MediaAction.Previous:
+                hotKeyId = 2;
+                virtualKey = 0x00B1;
+                lParam = EncodeHotKeyLParam(0, virtualKey);
+                return true;
+            default:
+                hotKeyId = default;
+                virtualKey = default;
+                lParam = default;
+                return false;
+        }
+    }
+
     public static PandoraWindowMatchResult EvaluatePandoraHotKeyWindowCandidate(PandoraWindowMatchInput input)
     {
         if (!string.Equals(input.ProcessName, "Pandora", StringComparison.OrdinalIgnoreCase))

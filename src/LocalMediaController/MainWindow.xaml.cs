@@ -38,6 +38,8 @@ public partial class MainWindow : Window
     private readonly ILocalVolumeService _volumeService;
     private readonly ILocalMediaPlaybackService _mediaPlaybackService;
     private readonly ILocalMediaSessionDiagnostics _localMediaSessionDiagnostics;
+    private readonly IGsmtcPlaybackBackend _gsmtcPlaybackBackend;
+    private readonly IPandoraHotKeyPlaybackBackend _pandoraPlaybackBackend;
     private readonly ILocalMediaActionDispatcher _localActionDispatcher;
     private readonly MediaActionDispatchWorker _dispatchWorker;
     private readonly LocalMediaOverlayPresenter _overlayPresenter;
@@ -68,8 +70,10 @@ public partial class MainWindow : Window
         _keyboardHookDiagnostics = new KeyboardHookDiagnostics(SetStatus, AddKeyboardHookDiagnostic, AddKeyboardHookLifecycleLog);
         _directHidDiagnostics = new DirectHidDiagnostics(SetStatus, AddDirectHidDiagnostic);
         _volumeService = new NAudioVolumeService();
-        _mediaPlaybackService = new GsmtcMediaPlaybackService(QueueDispatchDiagnostic);
-        _localMediaSessionDiagnostics = (ILocalMediaSessionDiagnostics)_mediaPlaybackService;
+        _gsmtcPlaybackBackend = new GsmtcMediaPlaybackService(QueueDispatchDiagnostic);
+        _pandoraPlaybackBackend = new PandoraHotKeyPlaybackBackend(QueueDispatchDiagnostic);
+        _mediaPlaybackService = new ProductionPlaybackService(_gsmtcPlaybackBackend, _pandoraPlaybackBackend, QueueDispatchDiagnostic);
+        _localMediaSessionDiagnostics = (ILocalMediaSessionDiagnostics)_gsmtcPlaybackBackend;
         _localActionDispatcher = new LocalMediaActionDispatcher(
             _volumeService,
             _mediaPlaybackService,
@@ -134,6 +138,12 @@ public partial class MainWindow : Window
 
     private void HandleDispatchExecutionCompleted(MediaActionRequest request, DispatchContext context, DispatchExecutionResult execution)
     {
+        if (execution.Result.Playback is { } playback)
+        {
+            QueueDispatchDiagnostic(
+                $"{DateTimeOffset.Now:O} | LocalActionDispatch | stage=PlaybackBackendResult | action={request.Action} | backend={playback.Backend} | selectionReason={playback.SelectionReason} | gsmtcSessionCount={playback.GsmtcSessionCount?.ToString() ?? "(null)"} | pandoraCandidates={playback.PandoraCandidateCount?.ToString() ?? "(null)"} | processId={playback.TargetProcessId?.ToString() ?? "(null)"} | hwnd={(playback.TargetWindowHandle is null ? "(null)" : $"0x{playback.TargetWindowHandle.Value:X}")} | wParam={(playback.WParam is null ? "(null)" : $"0x{playback.WParam.Value:X}")} | lParam={(playback.LParam is null ? "(null)" : $"0x{playback.LParam.Value:X}")} | postResult={playback.PostMessageResult?.ToString() ?? "(null)"} | nativeError={playback.NativeError?.ToString() ?? "(null)"} | attempted={playback.CommandAttempted} | accepted={playback.CommandAccepted} | confirmation={playback.Confirmation}");
+        }
+
         if (request.Source != MediaCommandSource.RawInput)
         {
             return;
@@ -190,18 +200,11 @@ public partial class MainWindow : Window
                 return;
             }
 
-            var (primary, secondary, actionIcon) = request.Action switch
-            {
-                MediaAction.Next => ("Next track", execution.Result.Message, OverlayIconKind.Next),
-                MediaAction.Previous => ("Previous track", execution.Result.Message, OverlayIconKind.Previous),
-                MediaAction.PlayPause => BuildPlayPauseOverlay(execution.Result.Message),
-                MediaAction.Stop => ("Stop", execution.Result.Message, OverlayIconKind.Stop),
-                _ => (request.Action.ToString(), execution.Result.Message, OverlayIconKind.Play)
-            };
+            var (caption, primary, secondary, actionIcon) = BuildMediaOverlayDisplay(request, execution);
 
             _overlayPresenter.Show(
                 new LocalMediaOverlayDisplay(
-                    "Local media",
+                    caption,
                     primary,
                     secondary,
                     actionIcon,
@@ -209,12 +212,84 @@ public partial class MainWindow : Window
                     0d),
                 request.ForegroundWindowHandle);
 
-            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | LocalOverlay | stage=Shown | action={request.Action} | targetHwnd=0x{request.ForegroundWindowHandle:X}");
+            if (execution.Result.Playback is { } playback)
+            {
+                QueueDispatchDiagnostic(
+                    $"{DateTimeOffset.Now:O} | LocalOverlay | stage=Shown | action={request.Action} | backend={playback.Backend} | selectionReason={playback.SelectionReason} | confirmation={playback.Confirmation} | targetHwnd=0x{request.ForegroundWindowHandle:X}");
+            }
+            else
+            {
+                QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | LocalOverlay | stage=Shown | action={request.Action} | targetHwnd=0x{request.ForegroundWindowHandle:X}");
+            }
         }
         catch (Exception exception)
         {
             QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | LocalOverlay | stage=Error | action={request.Action} | message={exception.Message}");
         }
+    }
+
+    private static (string Caption, string Primary, string Secondary, OverlayIconKind Icon) BuildMediaOverlayDisplay(MediaActionRequest request, DispatchExecutionResult execution)
+    {
+        if (execution.Result.Playback is { } playback)
+        {
+            if (playback.Backend == PlaybackBackendKind.PandoraHotKey && playback.CommandAccepted)
+            {
+                var (primary, icon) = request.Action switch
+                {
+                    MediaAction.Next => ("Next Track", OverlayIconKind.Next),
+                    MediaAction.Previous => ("Previous Track", OverlayIconKind.Previous),
+                    _ => ("Play/Pause", OverlayIconKind.PlayPauseToggle)
+                };
+
+                return (
+                    playback.SourceApplication ?? "Pandora",
+                    primary,
+                    "Command requested (execution not confirmed)",
+                    icon);
+            }
+
+            if (playback.Backend == PlaybackBackendKind.Gsmtc)
+            {
+                var caption = string.IsNullOrWhiteSpace(playback.SourceApplication) ? "Local media" : playback.SourceApplication;
+                if (!string.IsNullOrWhiteSpace(playback.MediaTitle))
+                {
+                    var artist = string.IsNullOrWhiteSpace(playback.MediaArtist) ? string.Empty : playback.MediaArtist;
+                    var secondary = string.IsNullOrWhiteSpace(artist)
+                        ? playback.MediaTitle
+                        : $"{playback.MediaTitle} — {artist}";
+                    var iconFromAction = request.Action switch
+                    {
+                        MediaAction.Next => OverlayIconKind.Next,
+                        MediaAction.Previous => OverlayIconKind.Previous,
+                        MediaAction.Stop => OverlayIconKind.Stop,
+                        _ => OverlayIconKind.Play
+                    };
+
+                    var primary = request.Action == MediaAction.PlayPause && !string.IsNullOrWhiteSpace(playback.PlaybackState)
+                        ? playback.PlaybackState
+                        : request.Action switch
+                        {
+                            MediaAction.Next => "Next track",
+                            MediaAction.Previous => "Previous track",
+                            MediaAction.Stop => "Stop",
+                            _ => "Play/Pause"
+                        };
+
+                    return (caption, primary, secondary, iconFromAction);
+                }
+            }
+        }
+
+        var (fallbackPrimary, fallbackSecondary, fallbackIcon) = request.Action switch
+        {
+            MediaAction.Next => ("Next track", execution.Result.Message, OverlayIconKind.Next),
+            MediaAction.Previous => ("Previous track", execution.Result.Message, OverlayIconKind.Previous),
+            MediaAction.PlayPause => BuildPlayPauseOverlay(execution.Result.Message),
+            MediaAction.Stop => ("Stop", execution.Result.Message, OverlayIconKind.Stop),
+            _ => (request.Action.ToString(), execution.Result.Message, OverlayIconKind.Play)
+        };
+
+        return ("Local media", fallbackPrimary, fallbackSecondary, fallbackIcon);
     }
 
     private static (string Primary, string Secondary, OverlayIconKind Icon) BuildPlayPauseOverlay(string message)
@@ -1322,31 +1397,17 @@ public partial class MainWindow : Window
 
     private void FindPandoraWindow()
     {
-        var pandoraWindows = EnumeratePandoraWindows();
-        var evaluated = pandoraWindows
-            .Select(candidate =>
-            {
-                var matchInput = new PandoraWindowMatchInput(
-                    candidate.ProcessName,
-                    candidate.ClassName,
-                    candidate.Title,
-                    candidate.OwnerHandle != IntPtr.Zero,
-                    candidate.FirstChildHandle != IntPtr.Zero,
-                    candidate.WindowStyle,
-                    candidate.WindowExStyle);
-                var result = AppCommandDiagnostics.EvaluatePandoraHotKeyWindowCandidate(matchInput);
-                return (candidate, result);
-            })
-            .ToList();
+        var evaluated = PandoraWindowDiscovery.Discover(CancellationToken.None);
+        var pandoraWindows = evaluated.Select(entry => ToAppWindowCandidate(entry.Candidate)).ToList();
         var matches = evaluated
-            .Where(entry => entry.result.IsMatch)
-            .Select(entry => entry.candidate)
+            .Where(entry => entry.MatchResult.IsMatch)
+            .Select(entry => ToAppWindowCandidate(entry.Candidate))
             .ToList();
 
         foreach (var entry in evaluated)
         {
             QueueDispatchDiagnostic(
-                $"{DateTimeOffset.Now:O} | AppCommandDiagnostics | PandoraDiscoveryEvaluation | reason={entry.result.Reason} | {FormatWindowCandidateDiagnostic(entry.candidate)}");
+                    $"{DateTimeOffset.Now:O} | AppCommandDiagnostics | PandoraDiscoveryEvaluation | reason={entry.MatchResult.Reason} | {FormatWindowCandidateDiagnostic(ToAppWindowCandidate(entry.Candidate))}");
         }
 
         QueueDispatchDiagnostic(
@@ -1402,93 +1463,31 @@ public partial class MainWindow : Window
         SetStatus("Pandora windows discovered, but no WM_HOTKEY receiver match met the criteria.");
     }
 
-    private List<AppWindowCandidate> EnumeratePandoraWindows()
+    private static AppWindowCandidate ToAppWindowCandidate(PandoraWindowCandidate candidate)
     {
-        var candidates = new List<AppWindowCandidate>();
-        var visited = new HashSet<IntPtr>();
+        return new AppWindowCandidate(
+            candidate.Handle,
+            candidate.Title,
+            candidate.ProcessName,
+            candidate.ProcessId,
+            candidate.ThreadId,
+            candidate.ClassName,
+            candidate.IsVisible,
+            candidate.ParentHandle,
+            candidate.OwnerHandle,
+            candidate.FirstChildHandle,
+            candidate.WindowStyle,
+            candidate.WindowExStyle);
+    }
 
-        void TryAddPandoraWindow(IntPtr hWnd)
-        {
-            if (hWnd == IntPtr.Zero || !visited.Add(hWnd))
-            {
-                return;
-            }
-
-            try
-            {
-                var threadId = RawInputInterop.GetWindowThreadProcessId(hWnd, out var processIdValue);
-                var processId = (int)processIdValue;
-                var processName = ResolveProcessName(processId);
-                if (!string.Equals(processName, "Pandora", StringComparison.OrdinalIgnoreCase))
-                {
-                    return;
-                }
-
-                var title = ReadWindowTitle(hWnd);
-                var className = ReadWindowClassName(hWnd);
-                var parent = RawInputInterop.GetParent(hWnd);
-                var owner = RawInputInterop.GetWindow(hWnd, RawInputInterop.GW_OWNER);
-                var firstChild = RawInputInterop.GetWindow(hWnd, RawInputInterop.GW_CHILD);
-                var style = RawInputInterop.GetWindowLongPtr(hWnd, RawInputInterop.GWL_STYLE);
-                var exStyle = RawInputInterop.GetWindowLongPtr(hWnd, RawInputInterop.GWL_EXSTYLE);
-                var isVisible = RawInputInterop.IsWindowVisible(hWnd);
-
-                candidates.Add(new AppWindowCandidate(
-                    hWnd,
-                    title,
-                    processName,
-                    processId,
-                    threadId,
-                    className,
-                    isVisible,
-                    parent,
-                    owner,
-                    firstChild,
-                    ReadWindowLongStyleBits(style),
-                    ReadWindowLongStyleBits(exStyle)));
-            }
-            catch
-            {
-            }
-        }
-
-        RawInputInterop.EnumWindows((hWnd, _) =>
-        {
-            TryAddPandoraWindow(hWnd);
-            RawInputInterop.EnumChildWindows(hWnd, (child, _) =>
-            {
-                TryAddPandoraWindow(child);
-                return true;
-            }, IntPtr.Zero);
-            return true;
-        }, IntPtr.Zero);
-
-        var messageWindow = RawInputInterop.FindWindowEx(RawInputInterop.HWND_MESSAGE, IntPtr.Zero, null, null);
-        while (messageWindow != IntPtr.Zero)
-        {
-            TryAddPandoraWindow(messageWindow);
-            messageWindow = RawInputInterop.FindWindowEx(RawInputInterop.HWND_MESSAGE, messageWindow, null, null);
-        }
-
-        return candidates
-            .OrderBy(candidate => candidate.ProcessId)
-            .ThenBy(candidate => candidate.Handle.ToInt64())
-            .ToList();
+    private static uint ReadWindowLongStyleBits(IntPtr hwnd, int index)
+    {
+        return unchecked((uint)RawInputInterop.GetWindowLongPtr(hwnd, index).ToInt64());
     }
 
     private static string FormatWindowCandidateDiagnostic(AppWindowCandidate candidate)
     {
         return $"hwnd=0x{candidate.Handle.ToInt64():X} | process={candidate.ProcessName}({candidate.ProcessId}) | tid={candidate.ThreadId} | class={candidate.ClassName} | caption='{candidate.Title}' | parent=0x{candidate.ParentHandle.ToInt64():X} | owner=0x{candidate.OwnerHandle.ToInt64():X} | child=0x{candidate.FirstChildHandle.ToInt64():X} | style=0x{candidate.WindowStyle:X8} | exStyle=0x{candidate.WindowExStyle:X8} | visible={candidate.IsVisible}";
-    }
-
-    private static uint ReadWindowLongStyleBits(IntPtr hwnd, int index)
-    {
-        return ReadWindowLongStyleBits(RawInputInterop.GetWindowLongPtr(hwnd, index));
-    }
-
-    private static uint ReadWindowLongStyleBits(nint value)
-    {
-        return unchecked((uint)value.ToInt64());
     }
 
     private async void AppCommandPlayPause_Click(object sender, RoutedEventArgs e)
@@ -2000,9 +1999,9 @@ public partial class MainWindow : Window
 
         _batchTimer.Stop();
         _localMediaSessionDiagnostics.SessionsChanged -= LocalMediaSessionDiagnostics_SessionsChanged;
-        if (_mediaPlaybackService is IDisposable disposablePlaybackService)
+        if (_gsmtcPlaybackBackend is IDisposable disposableGsmtcBackend)
         {
-            disposablePlaybackService.Dispose();
+            disposableGsmtcBackend.Dispose();
         }
         _overlayPresenter.Dispose();
         _dispatchWorker.Dispose();

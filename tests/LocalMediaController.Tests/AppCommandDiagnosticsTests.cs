@@ -181,4 +181,29 @@ public sealed class AppCommandDiagnosticsTests
 
         Assert.Empty(matches);
     }
+
+    [Theory]
+    [InlineData(MediaAction.PlayPause, 0, (ushort)0x00B3, 0x00B30000)]
+    [InlineData(MediaAction.Next, 1, (ushort)0x00B0, 0x00B00000)]
+    [InlineData(MediaAction.Previous, 2, (ushort)0x00B1, 0x00B10000)]
+    public void TryGetPandoraHotKeyCommandReturnsConfirmedMappings(MediaAction action, int expectedId, ushort expectedVirtualKey, int expectedLParam)
+    {
+        var success = AppCommandDiagnostics.TryGetPandoraHotKeyCommand(action, out var hotKeyId, out var virtualKey, out var lParam);
+
+        Assert.True(success);
+        Assert.Equal(expectedId, hotKeyId);
+        Assert.Equal(expectedVirtualKey, virtualKey);
+        Assert.Equal((nint)expectedLParam, lParam);
+    }
+
+    [Fact]
+    public void TryGetPandoraHotKeyCommandRejectsUnsupportedActions()
+    {
+        var success = AppCommandDiagnostics.TryGetPandoraHotKeyCommand(MediaAction.Stop, out var hotKeyId, out var virtualKey, out var lParam);
+
+        Assert.False(success);
+        Assert.Equal(0, hotKeyId);
+        Assert.Equal((ushort)0, virtualKey);
+        Assert.Equal((nint)0, lParam);
+    }
 }

@@ -13,6 +13,7 @@ public enum OverlayIconKind
     VolumeHigh,
     VolumeMuted,
     Play,
+    PlayPauseToggle,
     Pause,
     Next,
     Previous,
@@ -57,6 +58,7 @@ public sealed partial class LocalMediaOverlayWindow : Window
             OverlayIconKind.VolumeHigh => "IconVolumeHighGeometry",
             OverlayIconKind.VolumeMuted => "IconVolumeMutedGeometry",
             OverlayIconKind.Play => "IconPlayGeometry",
+            OverlayIconKind.PlayPauseToggle => "IconPlayPauseToggleGeometry",
             OverlayIconKind.Pause => "IconPauseGeometry",
             OverlayIconKind.Next => "IconNextGeometry",
             OverlayIconKind.Previous => "IconPreviousGeometry",
@@ -66,7 +68,7 @@ public sealed partial class LocalMediaOverlayWindow : Window
 
         PrimaryIconPath.Data = geometry;
         PrimaryIconPath.Stroke = (Brush)FindResource("OverlayPrimaryTextBrush");
-        PrimaryIconPath.Fill = display.Icon is OverlayIconKind.Play or OverlayIconKind.Next or OverlayIconKind.Previous or OverlayIconKind.Stop
+        PrimaryIconPath.Fill = display.Icon is OverlayIconKind.Play or OverlayIconKind.PlayPauseToggle or OverlayIconKind.Next or OverlayIconKind.Previous or OverlayIconKind.Stop
             ? (Brush)FindResource("OverlayPrimaryTextBrush")
             : Brushes.Transparent;
 

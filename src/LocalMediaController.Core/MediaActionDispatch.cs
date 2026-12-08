@@ -23,12 +23,65 @@ public readonly record struct DispatchContext(
 
 public readonly record struct DispatchDecision(bool ShouldDispatch, string Reason);
 
-public readonly record struct OperationResult(bool Success, string Message)
+public enum PlaybackBackendKind
+{
+    None,
+    Gsmtc,
+    PandoraHotKey
+}
+
+public enum PlaybackConfirmationKind
+{
+    None,
+    RequestedOnly,
+    Confirmed
+}
+
+public readonly record struct PlaybackExecutionDetails(
+    PlaybackBackendKind Backend,
+    string SelectionReason,
+    string Command,
+    bool CommandAttempted,
+    bool CommandAccepted,
+    PlaybackConfirmationKind Confirmation,
+    string? SourceApplication,
+    string? PlaybackState,
+    string? MediaTitle,
+    string? MediaArtist,
+    string? MediaAlbum,
+    int? GsmtcSessionCount,
+    int? PandoraCandidateCount,
+    nint? TargetWindowHandle,
+    int? TargetProcessId,
+    nint? WParam,
+    nint? LParam,
+    bool? PostMessageResult,
+    int? NativeError);
+
+public readonly record struct OperationResult(bool Success, string Message, PlaybackExecutionDetails? Playback = null)
 {
     public static OperationResult Ok(string message) => new(true, message);
 
+    public static OperationResult Ok(string message, PlaybackExecutionDetails playback) => new(true, message, playback);
+
     public static OperationResult Fail(string message) => new(false, message);
+
+    public static OperationResult Fail(string message, PlaybackExecutionDetails playback) => new(false, message, playback);
 }
+
+public enum GsmtcDiscoveryState
+{
+    HasCurrentSession,
+    SessionsWithoutCurrent,
+    NoSessions,
+    DiscoveryFailed
+}
+
+public readonly record struct GsmtcDiscoveryResult(
+    GsmtcDiscoveryState State,
+    int SessionCount,
+    string? CurrentSessionAppId,
+    string? ErrorMessage);
 
 public readonly record struct VolumeState(bool Available, float Scalar, bool IsMuted, string Message);
 
@@ -46,6 +99,178 @@ public interface ILocalVolumeService
 public interface ILocalMediaPlaybackService
 {
     Task<OperationResult> ExecuteAsync(MediaAction action, CancellationToken cancellationToken);
+}
+
+public interface IGsmtcPlaybackBackend
+{
+    Task<GsmtcDiscoveryResult> DiscoverAsync(CancellationToken cancellationToken);
+
+    Task<OperationResult> ExecuteCurrentSessionAsync(MediaAction action, CancellationToken cancellationToken);
+}
+
+public interface IPandoraHotKeyPlaybackBackend
+{
+    Task<OperationResult> ExecuteAsync(MediaAction action, CancellationToken cancellationToken);
+}
+
+public sealed class ProductionPlaybackService : ILocalMediaPlaybackService
+{
+    private readonly IGsmtcPlaybackBackend _gsmtcBackend;
+    private readonly Action<string>? _diagnostic;
+    private readonly Func<MediaAction, CancellationToken, Task<OperationResult>> _pandoraExecutor;
+
+    public ProductionPlaybackService(
+        IGsmtcPlaybackBackend gsmtcBackend,
+        IPandoraHotKeyPlaybackBackend pandoraBackend,
+        Action<string>? diagnostic = null)
+        : this(gsmtcBackend, pandoraBackend.ExecuteAsync, diagnostic)
+    {
+    }
+
+    public ProductionPlaybackService(
+        IGsmtcPlaybackBackend gsmtcBackend,
+        Func<MediaAction, CancellationToken, Task<OperationResult>> pandoraExecutor,
+        Action<string>? diagnostic = null)
+    {
+        _gsmtcBackend = gsmtcBackend;
+        _pandoraExecutor = pandoraExecutor;
+        _diagnostic = diagnostic;
+    }
+
+    public async Task<OperationResult> ExecuteAsync(MediaAction action, CancellationToken cancellationToken)
+    {
+        if (action is MediaAction.Next or MediaAction.Previous or MediaAction.PlayPause)
+        {
+            var discovery = await _gsmtcBackend.DiscoverAsync(cancellationToken);
+            Log($"GsmtcDiscovery | action={action} | state={discovery.State} | sessionCount={discovery.SessionCount} | current={discovery.CurrentSessionAppId ?? "(null)"} | error={discovery.ErrorMessage ?? "(none)"}");
+
+            if (discovery.State == GsmtcDiscoveryState.HasCurrentSession)
+            {
+                Log($"BackendSelected | action={action} | backend={PlaybackBackendKind.Gsmtc} | reason=CurrentSessionAvailable");
+                var result = await _gsmtcBackend.ExecuteCurrentSessionAsync(action, cancellationToken);
+                return WithSessionCount(result, discovery.SessionCount);
+            }
+
+            if (discovery.State == GsmtcDiscoveryState.SessionsWithoutCurrent)
+            {
+                return OperationResult.Fail(
+                    "Registered media sessions exist but no current session is selected",
+                    BuildSelectionOnlyDetails(
+                        PlaybackBackendKind.Gsmtc,
+                        "RegisteredSessionsWithoutCurrent",
+                        action,
+                        discovery.SessionCount,
+                        null));
+            }
+
+            if (discovery.State == GsmtcDiscoveryState.DiscoveryFailed)
+            {
+                return OperationResult.Fail(
+                    $"GSMTC discovery failed: {discovery.ErrorMessage}",
+                    BuildSelectionOnlyDetails(
+                        PlaybackBackendKind.Gsmtc,
+                        "SessionDiscoveryFailed",
+                        action,
+                        discovery.SessionCount,
+                        null));
+            }
+
+            Log($"BackendSelected | action={action} | backend={PlaybackBackendKind.PandoraHotKey} | reason=NoGsmtcSessions");
+            var pandoraResult = await _pandoraExecutor(action, cancellationToken);
+            return WithSessionCount(pandoraResult, discovery.SessionCount);
+        }
+
+        if (action == MediaAction.Stop)
+        {
+            var discovery = await _gsmtcBackend.DiscoverAsync(cancellationToken);
+            Log($"GsmtcDiscovery | action={action} | state={discovery.State} | sessionCount={discovery.SessionCount} | current={discovery.CurrentSessionAppId ?? "(null)"} | error={discovery.ErrorMessage ?? "(none)"}");
+
+            if (discovery.State == GsmtcDiscoveryState.HasCurrentSession)
+            {
+                Log($"BackendSelected | action={action} | backend={PlaybackBackendKind.Gsmtc} | reason=CurrentSessionAvailable");
+                var result = await _gsmtcBackend.ExecuteCurrentSessionAsync(action, cancellationToken);
+                return WithSessionCount(result, discovery.SessionCount);
+            }
+
+            if (discovery.State == GsmtcDiscoveryState.DiscoveryFailed)
+            {
+                return OperationResult.Fail(
+                    $"GSMTC discovery failed: {discovery.ErrorMessage}",
+                    BuildSelectionOnlyDetails(
+                        PlaybackBackendKind.Gsmtc,
+                        "SessionDiscoveryFailed",
+                        action,
+                        discovery.SessionCount,
+                        null));
+            }
+
+            return OperationResult.Fail(
+                "Stop requires an active GSMTC session",
+                BuildSelectionOnlyDetails(
+                    PlaybackBackendKind.Gsmtc,
+                    discovery.State == GsmtcDiscoveryState.SessionsWithoutCurrent
+                        ? "RegisteredSessionsWithoutCurrent"
+                        : "NoRegisteredGsmtcSessions",
+                    action,
+                    discovery.SessionCount,
+                    null));
+        }
+
+        return OperationResult.Fail(
+            $"Unsupported media action {action}",
+            BuildSelectionOnlyDetails(
+                PlaybackBackendKind.None,
+                "UnsupportedMediaAction",
+                action,
+                null,
+                null));
+    }
+
+    private static PlaybackExecutionDetails BuildSelectionOnlyDetails(
+        PlaybackBackendKind backend,
+        string selectionReason,
+        MediaAction action,
+        int? gsmtcSessionCount,
+        int? pandoraCandidateCount)
+    {
+        return new PlaybackExecutionDetails(
+            backend,
+            selectionReason,
+            action.ToString(),
+            false,
+            false,
+            PlaybackConfirmationKind.None,
+            null,
+            null,
+            null,
+            null,
+            null,
+            gsmtcSessionCount,
+            pandoraCandidateCount,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null);
+    }
+
+    private static OperationResult WithSessionCount(OperationResult result, int gsmtcSessionCount)
+    {
+        if (result.Playback is null)
+        {
+            return result;
+        }
+
+        var playback = result.Playback.Value;
+        playback = playback with { GsmtcSessionCount = gsmtcSessionCount };
+        return result with { Playback = playback };
+    }
+
+    private void Log(string message)
+    {
+        _diagnostic?.Invoke($"{DateTimeOffset.Now:O} | LocalPlayback | {message}");
+    }
 }
 
 public interface ILocalMediaActionDispatcher
