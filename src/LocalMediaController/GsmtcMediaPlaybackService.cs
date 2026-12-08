@@ -462,6 +462,7 @@ internal sealed class GsmtcMediaPlaybackService : ILocalMediaPlaybackService, IL
                     null));
         }
 
+        var playbackStatusBeforeToggle = session.GetPlaybackInfo()?.PlaybackStatus;
         var result = await session.TryTogglePlayPauseAsync();
         if (!result)
         {
@@ -481,14 +482,8 @@ internal sealed class GsmtcMediaPlaybackService : ILocalMediaPlaybackService, IL
                     null));
         }
 
-        var playbackStatus = session.GetPlaybackInfo()?.PlaybackStatus;
-        var statusText = playbackStatus switch
-        {
-            GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing => "Playing",
-            GlobalSystemMediaTransportControlsSessionPlaybackStatus.Paused => "Paused",
-            GlobalSystemMediaTransportControlsSessionPlaybackStatus.Stopped => "Stopped",
-            _ => "Toggled"
-        };
+        var playbackStatusAfterToggle = session.GetPlaybackInfo()?.PlaybackStatus;
+        var statusText = ResolveToggleStatus(playbackStatusBeforeToggle, playbackStatusAfterToggle);
 
         return OperationResult.Ok(
             $"PlayPause executed ({statusText})",
@@ -504,6 +499,29 @@ internal sealed class GsmtcMediaPlaybackService : ILocalMediaPlaybackService, IL
                 null,
                 null,
                 null));
+    }
+
+    private static string ResolveToggleStatus(
+        GlobalSystemMediaTransportControlsSessionPlaybackStatus? statusBeforeToggle,
+        GlobalSystemMediaTransportControlsSessionPlaybackStatus? statusAfterToggle)
+    {
+        if (statusBeforeToggle == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing)
+        {
+            return "Paused";
+        }
+
+        if (statusBeforeToggle == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Paused)
+        {
+            return "Playing";
+        }
+
+        return statusAfterToggle switch
+        {
+            GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing => "Playing",
+            GlobalSystemMediaTransportControlsSessionPlaybackStatus.Paused => "Paused",
+            GlobalSystemMediaTransportControlsSessionPlaybackStatus.Stopped => "Stopped",
+            _ => "Toggled"
+        };
     }
 
     private static PlaybackExecutionDetails BuildGsmtcDetails(
