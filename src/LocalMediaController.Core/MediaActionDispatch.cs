@@ -19,7 +19,9 @@ public readonly record struct MediaActionRequest(
 public readonly record struct DispatchContext(
     bool EnableLocalMediaActions,
     bool SuppressionEnabled,
-    bool IsRdpForeground);
+    bool IsRdpForeground,
+    bool IsInterceptionEligible,
+    string InterceptionReason);
 
 public readonly record struct DispatchDecision(bool ShouldDispatch, string Reason);
 
@@ -308,6 +310,11 @@ public static class MediaActionDispatchPolicy
             if (!context.IsRdpForeground)
             {
                 return new DispatchDecision(false, "ForegroundNotRdp");
+            }
+
+            if (!context.IsInterceptionEligible)
+            {
+                return new DispatchDecision(false, $"InterceptionIneligible:{context.InterceptionReason}");
             }
 
             if (request.IsRelease)

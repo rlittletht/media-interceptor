@@ -1,0 +1,9 @@
+<?xml version='1.0' encoding='utf-8'?>
+<SettingsFile xmlns="uri:settings" CurrentProfile="(Default)">
+  <Profiles />
+  <Settings>
+	<Setting Name="RequireFullScreenRdpWindow" Type="System.Boolean" Scope="User">
+	  <Value Profile="(Default)">True</Value>
+	</Setting>
+  </Settings>
+</SettingsFile>
