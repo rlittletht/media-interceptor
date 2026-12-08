@@ -8,7 +8,7 @@ public sealed class ActionDispatchTests
     public void DispatchPolicyRejectsReleaseFromRawInput()
     {
         var request = new MediaActionRequest(MediaAction.VolumeUp, true, MediaCommandSource.RawInput, "sig", DateTimeOffset.UtcNow);
-        var context = new DispatchContext(true, true, true);
+        var context = new DispatchContext(true, true, true, true, "EligibleRdpFullScreen");
 
         var decision = MediaActionDispatchPolicy.Evaluate(request, context);
 
@@ -20,7 +20,7 @@ public sealed class ActionDispatchTests
     public void DispatchPolicyRequiresSuppressionForRawInput()
     {
         var request = new MediaActionRequest(MediaAction.VolumeUp, false, MediaCommandSource.RawInput, "sig", DateTimeOffset.UtcNow);
-        var context = new DispatchContext(true, false, true);
+        var context = new DispatchContext(true, false, true, true, "EligibleRdpFullScreen");
 
         var decision = MediaActionDispatchPolicy.Evaluate(request, context);
 
@@ -32,7 +32,7 @@ public sealed class ActionDispatchTests
     public void DispatchPolicyRejectsNonRdpForegroundForRawInput()
     {
         var request = new MediaActionRequest(MediaAction.VolumeUp, false, MediaCommandSource.RawInput, "sig", DateTimeOffset.UtcNow);
-        var context = new DispatchContext(true, true, false);
+        var context = new DispatchContext(true, true, false, false, "ForegroundNotRdpClient");
 
         var decision = MediaActionDispatchPolicy.Evaluate(request, context);
 
@@ -44,7 +44,7 @@ public sealed class ActionDispatchTests
     public void DispatchPolicyRejectsKeyboardHookSource()
     {
         var request = new MediaActionRequest(MediaAction.VolumeUp, false, MediaCommandSource.KeyboardHook, "sig", DateTimeOffset.UtcNow);
-        var context = new DispatchContext(true, true, true);
+        var context = new DispatchContext(true, true, true, true, "EligibleRdpFullScreen");
 
         var decision = MediaActionDispatchPolicy.Evaluate(request, context);
 
@@ -56,7 +56,7 @@ public sealed class ActionDispatchTests
     public void DispatchPolicyAllowsManualDispatchWhenEnabled()
     {
         var request = new MediaActionRequest(MediaAction.VolumeUp, true, MediaCommandSource.Manual, "sig", DateTimeOffset.UtcNow);
-        var context = new DispatchContext(true, false, false);
+        var context = new DispatchContext(true, false, false, false, "SuppressionDisabled");
 
         var decision = MediaActionDispatchPolicy.Evaluate(request, context);
 
@@ -68,7 +68,7 @@ public sealed class ActionDispatchTests
     public void DispatchPolicyAllowsRawInputWhenAllRequiredInputsAreTrue()
     {
         var request = new MediaActionRequest(MediaAction.VolumeUp, false, MediaCommandSource.RawInput, "sig", DateTimeOffset.UtcNow);
-        var context = new DispatchContext(true, true, true);
+        var context = new DispatchContext(true, true, true, true, "EligibleRdpFullScreen");
 
         var decision = MediaActionDispatchPolicy.Evaluate(request, context);
 
@@ -77,12 +77,24 @@ public sealed class ActionDispatchTests
     }
 
     [Fact]
+    public void DispatchPolicyRejectsIneligibleRdpWindow()
+    {
+        var request = new MediaActionRequest(MediaAction.VolumeUp, false, MediaCommandSource.RawInput, "sig", DateTimeOffset.UtcNow);
+        var context = new DispatchContext(true, true, true, false, "RdpNotFullScreen");
+
+        var decision = MediaActionDispatchPolicy.Evaluate(request, context);
+
+        Assert.False(decision.ShouldDispatch);
+        Assert.Equal("InterceptionIneligible:RdpNotFullScreen", decision.Reason);
+    }
+
+    [Fact]
     public async Task DispatcherSkipsDuplicateNonVolumeActions()
     {
         var volume = new FakeVolumeService();
         var media = new FakeMediaPlaybackService();
         var dispatcher = new LocalMediaActionDispatcher(volume, media, new MediaActionDeduplicator(TimeSpan.FromMilliseconds(250)), 0.02f);
-        var context = new DispatchContext(true, true, true);
+        var context = new DispatchContext(true, true, true, true, "EligibleRdpFullScreen");
         var now = DateTimeOffset.UtcNow;
 
         var first = await dispatcher.DispatchAsync(new MediaActionRequest(MediaAction.PlayPause, false, MediaCommandSource.RawInput, "A", now), context, CancellationToken.None);
@@ -100,7 +112,7 @@ public sealed class ActionDispatchTests
         var volume = new FakeVolumeService();
         var media = new FakeMediaPlaybackService();
         var dispatcher = new LocalMediaActionDispatcher(volume, media, new MediaActionDeduplicator(TimeSpan.FromMilliseconds(250)), 0.02f);
-        var context = new DispatchContext(true, true, true);
+        var context = new DispatchContext(true, true, true, true, "EligibleRdpFullScreen");
         var now = DateTimeOffset.UtcNow;
 
         var first = await dispatcher.DispatchAsync(new MediaActionRequest(MediaAction.VolumeUp, false, MediaCommandSource.RawInput, "A", now), context, CancellationToken.None);

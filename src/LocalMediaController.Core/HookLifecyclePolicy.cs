@@ -1,8 +1,8 @@
 namespace LocalMediaController.Core;
 
-public readonly record struct ForegroundSnapshot(string ProcessName, nint WindowHandle)
+public readonly record struct ForegroundSnapshot(string ProcessName, nint WindowHandle, bool IsInterceptionEligible, string EligibilityReason)
 {
-    public string Key => $"{ProcessName}:{WindowHandle:X}";
+    public string Key => $"{ProcessName}:{WindowHandle:X}:eligible={IsInterceptionEligible}";
 
     public bool IsRdpClient => KeyboardHookSuppressionPolicy.IsRdpForegroundProcess(ProcessName);
 }
@@ -45,14 +45,27 @@ public sealed class HookLifecyclePolicyState
             return new HookLifecycleDecision(false, hadPending, "ForegroundNotRdp", foreground, delayMilliseconds);
         }
 
+        if (!foreground.IsInterceptionEligible)
+        {
+            var hadPending = _hasPending;
+            _hasPending = false;
+            _pendingForegroundKey = null;
+            return new HookLifecycleDecision(false, hadPending, $"ForegroundIneligible:{foreground.EligibilityReason}", foreground, delayMilliseconds);
+        }
+
         if (!keyboardHookEnabled)
         {
             return new HookLifecycleDecision(false, false, "KeyboardHookDisabled", foreground, delayMilliseconds);
         }
 
-        if (isDuplicateForeground && _hasPending && string.Equals(_pendingForegroundKey, foreground.Key, StringComparison.Ordinal))
+        if (isDuplicateForeground)
         {
-            return new HookLifecycleDecision(false, false, "CoalescedDuplicateForeground", foreground, delayMilliseconds);
+            if (_hasPending && string.Equals(_pendingForegroundKey, foreground.Key, StringComparison.Ordinal))
+            {
+                return new HookLifecycleDecision(false, false, "CoalescedDuplicateForeground", foreground, delayMilliseconds);
+            }
+
+            return new HookLifecycleDecision(false, false, "CoalescedUnchangedForeground", foreground, delayMilliseconds);
         }
 
         var hadExistingPending = _hasPending;

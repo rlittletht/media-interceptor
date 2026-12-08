@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Configuration;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -44,14 +45,23 @@ public partial class MainWindow : Window
     private readonly MediaActionDispatchWorker _dispatchWorker;
     private readonly LocalMediaOverlayPresenter _overlayPresenter;
     private readonly HookLifecyclePolicyState _hookLifecyclePolicyState = new();
+    private readonly RdpWindowStateMonitor _rdpWindowStateMonitor = new();
     private DispatcherTimer? _keyboardHookReinstallTimer;
     private DispatcherTimer? _automaticHookReinstallTimer;
     private RawInputInterop.WinEventProc? _foregroundEventCallback;
     private IntPtr _foregroundEventHook;
     private ForegroundSnapshot? _pendingAutomaticReinstallTarget;
     private bool _initializingUi;
-    private volatile bool _localActionsEnabledSnapshot;
-    private volatile bool _suppressionEnabledSnapshot;
+    private bool _localActionsEnabledSnapshot;
+    private bool _suppressionEnabledSnapshot;
+    private bool _rdpForegroundOnlySnapshot;
+    private bool _requireFullScreenRdpSnapshot;
+    private bool _interceptionEligibleSnapshot;
+    private bool _rdpForegroundSnapshot;
+    private bool _isTrackedMediaSuppressionEnabledSnapshot;
+    private readonly object _rdpSnapshotGate = new();
+    private RdpInterceptionSnapshot _lastRdpSnapshot = RdpInterceptionSnapshot.Empty;
+    private string? _lastEligibilityLogKey;
     private readonly List<AppWindowCandidate> _applicationWindowCandidates = new();
     private readonly Dictionary<ushort, DateTimeOffset> _syntheticMediaKeyWindow = new();
     private SyntheticMediaEventHandlingMode _syntheticHandlingMode = SyntheticMediaEventHandlingMode.ApplyNormalSuppressionPolicy;
@@ -63,10 +73,27 @@ public partial class MainWindow : Window
     };
     private static readonly TimeSpan SyntheticMediaCorrelationWindow = TimeSpan.FromSeconds(2);
 
+    private RdpInterceptionSnapshot GetLastRdpSnapshot()
+    {
+        lock (_rdpSnapshotGate)
+        {
+            return _lastRdpSnapshot;
+        }
+    }
+
+    private void SetLastRdpSnapshot(RdpInterceptionSnapshot snapshot)
+    {
+        lock (_rdpSnapshotGate)
+        {
+            _lastRdpSnapshot = snapshot;
+        }
+    }
+
     public MainWindow()
     {
         _initializingUi = true;
         InitializeComponent();
+        LoadUserSettings();
         _keyboardHookDiagnostics = new KeyboardHookDiagnostics(SetStatus, AddKeyboardHookDiagnostic, AddKeyboardHookLifecycleLog);
         _directHidDiagnostics = new DirectHidDiagnostics(SetStatus, AddDirectHidDiagnostic);
         _volumeService = new NAudioVolumeService();
@@ -98,6 +125,7 @@ public partial class MainWindow : Window
         };
         _batchTimer.Tick += BatchTimer_Tick;
         _batchTimer.Start();
+        RefreshRdpInterceptionSnapshot("Startup");
         RefreshDirectHidDevices();
         _ = RefreshVolumeStateAsync();
         _localMediaSessionDiagnostics.SessionsChanged += LocalMediaSessionDiagnostics_SessionsChanged;
@@ -370,33 +398,55 @@ public partial class MainWindow : Window
 
     private void HandleRawInputMediaActionRequest(MediaActionRequest request)
     {
-        if (request.Source == MediaCommandSource.RawInput && request.Action is MediaAction.Next or MediaAction.Previous or MediaAction.PlayPause or MediaAction.Stop)
+        if (request.Source == MediaCommandSource.RawInput)
         {
-            var mappedVirtualKey = request.Action switch
-            {
-                MediaAction.Next => RawInputInterop.VK_MEDIA_NEXT_TRACK,
-                MediaAction.Previous => RawInputInterop.VK_MEDIA_PREV_TRACK,
-                MediaAction.PlayPause => RawInputInterop.VK_MEDIA_PLAY_PAUSE,
-                MediaAction.Stop => RawInputInterop.VK_MEDIA_STOP,
-                _ => (ushort)0
-            };
+            RefreshRdpInterceptionSnapshot("RawInputCandidate");
 
-            if (mappedVirtualKey != 0)
+            var decision = RdpInterceptionPolicy.Evaluate(
+                new RdpInterceptionPolicyInput(
+                    Volatile.Read(ref _isTrackedMediaSuppressionEnabledSnapshot),
+                    Volatile.Read(ref _rdpForegroundOnlySnapshot),
+                    Volatile.Read(ref _requireFullScreenRdpSnapshot),
+                    true,
+                    GetLastRdpSnapshot()));
+            QueueDispatchDiagnostic(
+                $"{DateTimeOffset.Now:O} | LocalActionDispatch | stage=EligibilityDecision | action={request.Action} | suppress={decision.ShouldSuppress} | dispatch={decision.ShouldDispatch} | reason={decision.DispatchReason}");
+
+            if (!decision.ShouldDispatch)
             {
-                lock (_syntheticMediaKeyWindow)
+                QueueDispatchDiagnostic(
+                    $"{DateTimeOffset.Now:O} | LocalActionDispatch | stage=CandidateSkipped | action={request.Action} | reason=InterceptionIneligible | detail={decision.DispatchReason}");
+                return;
+            }
+
+            if (request.Action is MediaAction.Next or MediaAction.Previous or MediaAction.PlayPause or MediaAction.Stop)
+            {
+                var mappedVirtualKey = request.Action switch
                 {
-                    if (_syntheticMediaKeyWindow.TryGetValue(mappedVirtualKey, out var syntheticTimestamp))
-                    {
-                        var age = DateTimeOffset.UtcNow - syntheticTimestamp;
-                        if (age >= TimeSpan.Zero && age <= SyntheticMediaCorrelationWindow)
-                        {
-                            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | LocalActionDispatch | stage=CandidateSkipped | action={request.Action} | reason=SyntheticCorrelation | vk=0x{mappedVirtualKey:X2} | ageMs={age.TotalMilliseconds:F3}");
-                            return;
-                        }
+                    MediaAction.Next => RawInputInterop.VK_MEDIA_NEXT_TRACK,
+                    MediaAction.Previous => RawInputInterop.VK_MEDIA_PREV_TRACK,
+                    MediaAction.PlayPause => RawInputInterop.VK_MEDIA_PLAY_PAUSE,
+                    MediaAction.Stop => RawInputInterop.VK_MEDIA_STOP,
+                    _ => (ushort)0
+                };
 
-                        if (age > SyntheticMediaCorrelationWindow)
+                if (mappedVirtualKey != 0)
+                {
+                    lock (_syntheticMediaKeyWindow)
+                    {
+                        if (_syntheticMediaKeyWindow.TryGetValue(mappedVirtualKey, out var syntheticTimestamp))
                         {
-                            _syntheticMediaKeyWindow.Remove(mappedVirtualKey);
+                            var age = DateTimeOffset.UtcNow - syntheticTimestamp;
+                            if (age >= TimeSpan.Zero && age <= SyntheticMediaCorrelationWindow)
+                            {
+                                QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | LocalActionDispatch | stage=CandidateSkipped | action={request.Action} | reason=SyntheticCorrelation | vk=0x{mappedVirtualKey:X2} | ageMs={age.TotalMilliseconds:F3}");
+                                return;
+                            }
+
+                            if (age > SyntheticMediaCorrelationWindow)
+                            {
+                                _syntheticMediaKeyWindow.Remove(mappedVirtualKey);
+                            }
                         }
                     }
                 }
@@ -419,18 +469,21 @@ public partial class MainWindow : Window
 
     private DispatchContext BuildDispatchContext()
     {
-        var foregroundProcess = GetForegroundProcessName();
+        var snapshot = GetLastRdpSnapshot();
         var localEnabled = Volatile.Read(ref _localActionsEnabledSnapshot);
         var suppressionEnabled = Volatile.Read(ref _suppressionEnabledSnapshot);
-        var isRdp = KeyboardHookSuppressionPolicy.IsRdpForegroundProcess(foregroundProcess);
+        var isRdp = Volatile.Read(ref _rdpForegroundSnapshot);
+        var interceptionEligible = Volatile.Read(ref _interceptionEligibleSnapshot);
 
         QueueDispatchDiagnostic(
-            $"{DateTimeOffset.Now:O} | LocalActionDispatch | stage=PolicyInputs | localEnabled={localEnabled} | suppressionEnabled={suppressionEnabled} | foregroundProcess={foregroundProcess} | isRdp={isRdp}");
+            $"{DateTimeOffset.Now:O} | LocalActionDispatch | stage=PolicyInputs | localEnabled={localEnabled} | suppressionEnabled={suppressionEnabled} | foregroundProcess={snapshot.ForegroundProcessName}({snapshot.ForegroundProcessId}) | isRdp={isRdp} | fullScreen={snapshot.IsFullScreen} | eligible={interceptionEligible} | reason={snapshot.EligibilityReason}");
 
         return new DispatchContext(
             localEnabled,
             suppressionEnabled,
-            isRdp);
+            isRdp,
+            interceptionEligible,
+            snapshot.EligibilityReason);
     }
 
     private float ParseVolumeStepScalar()
@@ -447,6 +500,10 @@ public partial class MainWindow : Window
     {
         Volatile.Write(ref _localActionsEnabledSnapshot, EnableLocalMediaActionsCheckBox.IsChecked == true);
         Volatile.Write(ref _suppressionEnabledSnapshot, SuppressMediaKeysCheckBox.IsChecked == true);
+        Volatile.Write(ref _rdpForegroundOnlySnapshot, RdpForegroundOnlyCheckBox.IsChecked != false);
+        Volatile.Write(ref _requireFullScreenRdpSnapshot, RequireFullScreenRdpCheckBox.IsChecked != false);
+        Volatile.Write(ref _isTrackedMediaSuppressionEnabledSnapshot, SuppressMediaKeysCheckBox.IsChecked == true);
+        RefreshRdpInterceptionSnapshot("ConfigurationChanged");
     }
 
     private void ApplyKeyboardHookOptions()
@@ -454,6 +511,8 @@ public partial class MainWindow : Window
         _keyboardHookDiagnostics.CaptureAllKeys = KeyboardHookAllKeysCheckBox.IsChecked == true;
         _keyboardHookDiagnostics.SuppressMediaKeys = SuppressMediaKeysCheckBox.IsChecked == true;
         _keyboardHookDiagnostics.RdpForegroundOnly = RdpForegroundOnlyCheckBox.IsChecked != false;
+        _keyboardHookDiagnostics.RequireFullScreenRdpWindow = RequireFullScreenRdpCheckBox.IsChecked != false;
+        _keyboardHookDiagnostics.InterceptionSnapshotProvider = GetLastRdpSnapshot;
     }
 
     private void ReinstallKeyboardHook_Click(object sender, RoutedEventArgs e)
@@ -691,11 +750,14 @@ public partial class MainWindow : Window
             return;
         }
 
+        PersistRequireFullScreenSetting();
         ApplyKeyboardHookOptions();
         UpdateDispatchConfigurationSnapshot();
+        _keyboardHookDiagnostics.InterceptionSnapshotProvider = GetLastRdpSnapshot;
         SetStatus(
             $"KeyboardHook suppression {(SuppressMediaKeysCheckBox.IsChecked == true ? "enabled" : "disabled")}; " +
-            $"RDP foreground only {(RdpForegroundOnlyCheckBox.IsChecked == true ? "enabled" : "disabled")}");
+            $"RDP foreground only {(RdpForegroundOnlyCheckBox.IsChecked == true ? "enabled" : "disabled")}; " +
+            $"Require full-screen RDP {(RequireFullScreenRdpCheckBox.IsChecked == true ? "enabled" : "disabled")}");
     }
 
     private void EnableLocalMediaActionsChanged(object sender, RoutedEventArgs e)
@@ -772,7 +834,7 @@ public partial class MainWindow : Window
         _foregroundEventCallback = ForegroundWinEventCallback;
         _foregroundEventHook = RawInputInterop.SetWinEventHook(
             RawInputInterop.EVENT_SYSTEM_FOREGROUND,
-            RawInputInterop.EVENT_SYSTEM_FOREGROUND,
+            RawInputInterop.EVENT_OBJECT_LOCATIONCHANGE,
             IntPtr.Zero,
             _foregroundEventCallback,
             0,
@@ -790,6 +852,7 @@ public partial class MainWindow : Window
 
         QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AutoHookLifecycle | stage=HookInstalled | handle=0x{_foregroundEventHook.ToInt64():X}");
         SetStatus("Automatic hook management enabled");
+        RefreshRdpInterceptionSnapshot("HookManagementStarted");
     }
 
     private void StopAutomaticHookManagement(string reason)
@@ -824,16 +887,25 @@ public partial class MainWindow : Window
         uint eventThread,
         uint eventTime)
     {
-        if (eventType != RawInputInterop.EVENT_SYSTEM_FOREGROUND)
+        Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
         {
-            return;
-        }
+            if (eventType == RawInputInterop.EVENT_SYSTEM_FOREGROUND)
+            {
+                HandleForegroundChanged(hwnd);
+                return;
+            }
 
-        Dispatcher.BeginInvoke(DispatcherPriority.Background, () => HandleForegroundChanged(hwnd));
+            if (eventType == RawInputInterop.EVENT_OBJECT_LOCATIONCHANGE)
+            {
+                HandleForegroundLocationChanged(hwnd, idObject);
+            }
+        });
     }
 
     private void HandleForegroundChanged(IntPtr hwnd)
     {
+        RefreshRdpInterceptionSnapshot("ForegroundChanged");
+
         if (!TryCreateForegroundSnapshot(hwnd, out var snapshot))
         {
             QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AutoHookLifecycle | stage=ForegroundIgnored | reason=ProcessUnavailable");
@@ -857,10 +929,33 @@ public partial class MainWindow : Window
         {
             ScheduleAutomaticReinstall(decision);
         }
-        else if (decision.Reason == "CoalescedDuplicateForeground")
+        else if (decision.Reason is "CoalescedDuplicateForeground" or "CoalescedUnchangedForeground")
         {
             QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AutoHookLifecycle | stage=ForegroundCoalesced | key={snapshot.Key}");
         }
+    }
+
+    private void HandleForegroundLocationChanged(IntPtr hwnd, int idObject)
+    {
+        if (idObject != unchecked((int)RawInputInterop.OBJID_WINDOW))
+        {
+            return;
+        }
+
+        var foreground = RawInputInterop.GetForegroundWindow();
+        if (foreground == IntPtr.Zero)
+        {
+            return;
+        }
+
+        var foregroundRoot = RawInputInterop.GetAncestor(foreground, RawInputInterop.GA_ROOT);
+        var eventRoot = RawInputInterop.GetAncestor(hwnd, RawInputInterop.GA_ROOT);
+        if (foregroundRoot == IntPtr.Zero || eventRoot == IntPtr.Zero || foregroundRoot != eventRoot)
+        {
+            return;
+        }
+
+        RefreshRdpInterceptionSnapshot("LocationChanged");
     }
 
     private void ScheduleAutomaticReinstall(HookLifecycleDecision decision)
@@ -928,6 +1023,12 @@ public partial class MainWindow : Window
             return;
         }
 
+        if (!currentForeground.IsInterceptionEligible)
+        {
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AutoHookLifecycle | stage=ReinstallSkipped | reason=ForegroundIneligible | detail={currentForeground.EligibilityReason}");
+            return;
+        }
+
         if (currentForeground.Key != target.Value.Key)
         {
             QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AutoHookLifecycle | stage=ReinstallSkipped | reason=ForegroundChanged | expected={target.Value.Key} | actual={currentForeground.Key}");
@@ -981,13 +1082,78 @@ public partial class MainWindow : Window
         try
         {
             var processName = Process.GetProcessById((int)processId).ProcessName;
-            snapshot = new ForegroundSnapshot(processName, handle);
+            var interceptionSnapshot = GetLastRdpSnapshot();
+            snapshot = new ForegroundSnapshot(
+                processName,
+                interceptionSnapshot.RootWindowHandle == 0 ? handle : interceptionSnapshot.RootWindowHandle,
+                interceptionSnapshot.Eligible,
+                interceptionSnapshot.EligibilityReason);
             return true;
         }
         catch
         {
             return false;
         }
+    }
+
+    private void RefreshRdpInterceptionSnapshot(string reason)
+    {
+        var snapshot = _rdpWindowStateMonitor.CaptureSnapshot();
+        SetLastRdpSnapshot(snapshot);
+
+        var rdpForegroundOnly = Volatile.Read(ref _rdpForegroundOnlySnapshot);
+        var requireFullScreen = Volatile.Read(ref _requireFullScreenRdpSnapshot);
+        var suppressionEnabled = Volatile.Read(ref _isTrackedMediaSuppressionEnabledSnapshot);
+        var decision = RdpInterceptionPolicy.Evaluate(
+            new RdpInterceptionPolicyInput(
+                suppressionEnabled,
+                rdpForegroundOnly,
+                requireFullScreen,
+                true,
+                snapshot));
+
+        var eligible = decision.ShouldSuppress && decision.ShouldDispatch;
+        Volatile.Write(ref _interceptionEligibleSnapshot, eligible);
+        Volatile.Write(ref _rdpForegroundSnapshot, snapshot.IsRdpProcess);
+
+        var transitionKey =
+            $"root=0x{snapshot.RootWindowHandle:X};eligible={eligible};fs={snapshot.IsFullScreen};reason={snapshot.EligibilityReason};pid={snapshot.ForegroundProcessId}";
+        if (!string.Equals(_lastEligibilityLogKey, transitionKey, StringComparison.Ordinal))
+        {
+            _lastEligibilityLogKey = transitionKey;
+            QueueDispatchDiagnostic(
+                $"{DateTimeOffset.Now:O} | InterceptionEligibility | stage=Transition | trigger={reason} | proc={snapshot.ForegroundProcessName}({snapshot.ForegroundProcessId}) | hwnd=0x{snapshot.ForegroundWindowHandle:X} | root=0x{snapshot.RootWindowHandle:X} | class={snapshot.RootClassName} | style=0x{snapshot.WindowStyle:X8} | exStyle=0x{snapshot.WindowExStyle:X8} | zoomed={snapshot.IsZoomed} | iconic={snapshot.IsIconic} | winBounds={FormatRect(snapshot.WindowLeft, snapshot.WindowTop, snapshot.WindowRight, snapshot.WindowBottom)} | frameBounds={FormatRect(snapshot.ExtendedFrameLeft, snapshot.ExtendedFrameTop, snapshot.ExtendedFrameRight, snapshot.ExtendedFrameBottom)} | monBounds={FormatRect(snapshot.MonitorLeft, snapshot.MonitorTop, snapshot.MonitorRight, snapshot.MonitorBottom)} | monWork={FormatRect(snapshot.MonitorWorkLeft, snapshot.MonitorWorkTop, snapshot.MonitorWorkRight, snapshot.MonitorWorkBottom)} | virtualBounds={FormatRect(snapshot.VirtualLeft, snapshot.VirtualTop, snapshot.VirtualRight, snapshot.VirtualBottom)} | spansVirtual={snapshot.SpansMultipleMonitors} | fullScreen={snapshot.IsFullScreen} | fullScreenReason={snapshot.FullScreenReason} | eligible={eligible} | eligibleReason={decision.SuppressionReason}");
+        }
+
+        if (KeyboardHookSuppressionPolicy.IsRdpForegroundProcess(snapshot.ForegroundProcessName) &&
+            EnableAutomaticHookManagementCheckBox.IsChecked == true)
+        {
+            var lifecycleSnapshot = new ForegroundSnapshot(
+                snapshot.ForegroundProcessName,
+                snapshot.RootWindowHandle,
+                eligible,
+                snapshot.EligibilityReason);
+            var lifecycleDecision = _hookLifecyclePolicyState.EvaluateForegroundChange(
+                true,
+                KeyboardHookEnabledCheckBox.IsChecked == true,
+                lifecycleSnapshot,
+                ParseAutomaticHookDelayMilliseconds());
+
+            if (lifecycleDecision.CancelPendingReinstall)
+            {
+                CancelAutomaticReinstall($"EligibilityRefresh:{lifecycleDecision.Reason}");
+            }
+
+            if (lifecycleDecision.ScheduleReinstall)
+            {
+                ScheduleAutomaticReinstall(lifecycleDecision);
+            }
+        }
+    }
+
+    private static string FormatRect(int left, int top, int right, int bottom)
+    {
+        return $"[{left},{top},{right},{bottom}]";
     }
 
     private void DirectHidEnabledChanged(object sender, RoutedEventArgs e)
@@ -1974,6 +2140,8 @@ public partial class MainWindow : Window
 
     private void Window_Closing(object? sender, CancelEventArgs e)
     {
+        PersistRequireFullScreenSetting();
+
         if (_keyboardHookReinstallTimer is not null)
         {
             _keyboardHookReinstallTimer.Stop();
@@ -2042,27 +2210,29 @@ public partial class MainWindow : Window
         _pendingEntries.Enqueue(line);
     }
 
-    private static string GetForegroundProcessName()
+    private void LoadUserSettings()
     {
-        var hwnd = RawInputInterop.GetForegroundWindow();
-        if (hwnd == IntPtr.Zero)
-        {
-            return string.Empty;
-        }
-
-        RawInputInterop.GetWindowThreadProcessId(hwnd, out var processId);
-        if (processId == 0)
-        {
-            return string.Empty;
-        }
-
         try
         {
-            return Process.GetProcessById((int)processId).ProcessName;
+            RequireFullScreenRdpCheckBox.IsChecked = Properties.Settings.Default.RequireFullScreenRdpWindow;
         }
-        catch
+        catch (ConfigurationErrorsException exception)
         {
-            return string.Empty;
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | Settings | stage=LoadFailed | key=RequireFullScreenRdpWindow | error={exception.Message}");
+            RequireFullScreenRdpCheckBox.IsChecked = true;
+        }
+    }
+
+    private void PersistRequireFullScreenSetting()
+    {
+        try
+        {
+            Properties.Settings.Default.RequireFullScreenRdpWindow = RequireFullScreenRdpCheckBox.IsChecked != false;
+            Properties.Settings.Default.Save();
+        }
+        catch (ConfigurationErrorsException exception)
+        {
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | Settings | stage=SaveFailed | key=RequireFullScreenRdpWindow | error={exception.Message}");
         }
     }
 

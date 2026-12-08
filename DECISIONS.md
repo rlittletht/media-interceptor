@@ -43,4 +43,15 @@
 | Keep OSD visuals and icon geometries in a separate resource dictionary | Reusable styling and icon assets without coupling visual definitions to presenter logic | Implemented |
 | Keep Pandora WM_HOTKEY support as diagnostics-only until manual validation | Prevents unverified targeting/delivery assumptions from entering automatic dispatch path; requires explicit Spy++ correlation first | Implemented for experimental workflow |
 
+## 2026-12-08
+
+| Decision | Rationale | Status |
+|---|---|---|
+| Require full-screen RDP (default on) for automatic suppression + Raw Input dispatch under RDP-only policy | Foreground RDP-only gating produced duplicate local actions when Windows App was foreground but not full-screen; full-screen state is the practical eligibility boundary | Implemented |
+| Centralize interception eligibility in shared policy + snapshot model | Hook suppression, Raw Input dispatch, and hook lifecycle must not drift into inconsistent decisions across transitions | Implemented |
+| Use root-window + DWM extended-frame classification with monitor/virtual bounds and tolerance | Distinguishes true full-screen from normal/maximized windows, supports DPI/border offsets and multi-monitor spanning cases | Implemented with documented assumptions |
+| Keep IsZoomed/maximized as diagnostic signal only, with auto-hide taskbar guard | Maximized state is not reliable proof of full-screen and can misclassify when work area equals monitor bounds | Implemented |
+| Refresh eligibility on both foreground and location-change window events | RDP windows can enter/exit full-screen without focus loss or HWND change; eligibility must track transitions promptly | Implemented |
+| Persist `Require Full-Screen RDP Window` as user setting | Allows default-safe behavior while preserving prior foreground-only behavior for diagnostics when explicitly disabled | Implemented |
+
 Add dated entries for implementation choices, alternatives and evidence. Do not mark hypotheses verified without test results.

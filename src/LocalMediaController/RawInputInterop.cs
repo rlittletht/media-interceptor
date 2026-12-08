@@ -14,9 +14,12 @@ internal static class RawInputInterop
     internal const int WM_SYSKEYUP = 0x0105;
     internal const int WM_APPCOMMAND = 0x0319;
     internal const int WM_HOTKEY = 0x0312;
+    internal const uint EVENT_OBJECT_LOCATIONCHANGE = 0x800B;
+    internal const uint OBJID_WINDOW = 0;
     internal const uint GW_CHILD = 5;
     internal const uint GW_HWNDNEXT = 2;
     internal const uint GW_OWNER = 4;
+    internal const uint GA_ROOT = 2;
     internal static readonly IntPtr HWND_MESSAGE = new(-3);
     internal const ushort VK_MEDIA_NEXT_TRACK = 0xB0;
     internal const ushort VK_MEDIA_PREV_TRACK = 0xB1;
@@ -29,6 +32,9 @@ internal static class RawInputInterop
     internal const int WS_EX_NOACTIVATE = 0x08000000;
     internal const uint MONITOR_DEFAULTTOPRIMARY = 1;
     internal const uint MONITOR_DEFAULTTONEAREST = 2;
+    internal const int DWMWA_EXTENDED_FRAME_BOUNDS = 9;
+    internal const int WS_CAPTION = 0x00C00000;
+    internal const int WS_POPUP = unchecked((int)0x80000000);
     internal const uint SWP_NOSIZE = 0x0001;
     internal const uint SWP_NOMOVE = 0x0002;
     internal const uint SWP_NOZORDER = 0x0004;
@@ -58,6 +64,10 @@ internal static class RawInputInterop
     internal const uint RIDEV_DEVNOTIFY = 0x00002000;
     internal const uint HIDP_STATUS_SUCCESS = 0x00110000;
     internal const uint HIDP_STATUS_BUFFER_TOO_SMALL = 0xC0110004;
+    internal const int SM_XVIRTUALSCREEN = 76;
+    internal const int SM_YVIRTUALSCREEN = 77;
+    internal const int SM_CXVIRTUALSCREEN = 78;
+    internal const int SM_CYVIRTUALSCREEN = 79;
 
     [StructLayout(LayoutKind.Sequential)]
     internal struct Rect
@@ -139,6 +149,8 @@ internal static class RawInputInterop
         uint eventTime);
 
     internal delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+    internal delegate bool MonitorEnumProc(IntPtr hMonitor, IntPtr hdcMonitor, ref Rect lprcMonitor, IntPtr dwData);
 
     [StructLayout(LayoutKind.Sequential)]
     internal struct RawInputDeviceList
@@ -370,11 +382,23 @@ internal static class RawInputInterop
     internal static extern bool IsWindow(IntPtr hWnd);
 
     [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool IsIconic(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool IsZoomed(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
     internal static extern IntPtr GetShellWindow();
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool EnumWindows(EnumWindowsProc enumProc, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr lprcClip, MonitorEnumProc lpfnEnum, IntPtr dwData);
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -388,6 +412,13 @@ internal static class RawInputInterop
 
     [DllImport("user32.dll")]
     internal static extern IntPtr GetParent(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    internal static extern IntPtr GetAncestor(IntPtr hWnd, uint gaFlags);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool GetWindowRect(IntPtr hWnd, out Rect lpRect);
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     internal static extern int GetClassName(IntPtr hWnd, char[] className, int maxCount);
@@ -411,6 +442,12 @@ internal static class RawInputInterop
 
     [DllImport("user32.dll")]
     internal static extern uint GetDpiForWindow(IntPtr hwnd);
+
+    [DllImport("user32.dll")]
+    internal static extern int GetSystemMetrics(int nIndex);
+
+    [DllImport("dwmapi.dll")]
+    internal static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out Rect pvAttribute, int cbAttribute);
 
     [DllImport("user32.dll", SetLastError = true)]
     internal static extern IntPtr SetWinEventHook(

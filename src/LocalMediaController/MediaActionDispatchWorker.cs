@@ -53,7 +53,7 @@ internal sealed class MediaActionDispatchWorker : IDisposable
 
                 var context = _contextProvider();
                 _diagnostic(
-                    $"{DateTimeOffset.Now:O} | LocalActionDispatch | stage=PolicyEvaluated | source={request.Source} | action={request.Action} | localEnabled={context.EnableLocalMediaActions} | suppressionEnabled={context.SuppressionEnabled} | isRdpForeground={context.IsRdpForeground} | reason={MediaActionDispatchPolicy.Evaluate(request, context).Reason}");
+                    $"{DateTimeOffset.Now:O} | LocalActionDispatch | stage=PolicyEvaluated | source={request.Source} | action={request.Action} | localEnabled={context.EnableLocalMediaActions} | suppressionEnabled={context.SuppressionEnabled} | isRdpForeground={context.IsRdpForeground} | interceptionEligible={context.IsInterceptionEligible} | interceptionReason={context.InterceptionReason} | reason={MediaActionDispatchPolicy.Evaluate(request, context).Reason}");
 
                 _diagnostic(
                     $"{DateTimeOffset.Now:O} | LocalActionDispatch | stage=ExecutionStarted | source={request.Source} | action={request.Action}");

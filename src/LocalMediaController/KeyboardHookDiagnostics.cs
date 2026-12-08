@@ -1,5 +1,4 @@
 using System.ComponentModel;
-using System.Diagnostics;
 using System.Runtime.InteropServices;
 using LocalMediaController.Core;
 
@@ -24,6 +23,7 @@ internal sealed class KeyboardHookDiagnostics : IDisposable
     private RawInputInterop.LowLevelKeyboardProc? _callback;
     private IntPtr _hookHandle;
     private long _callbackCount;
+    private readonly Dictionary<uint, bool> _suppressedKeyDownState = new();
 
     public KeyboardHookDiagnostics(Action<string> status, Action<HookDiagnosticEvent> diagnostic, Action<string> lifecycleLog)
     {
@@ -42,9 +42,13 @@ internal sealed class KeyboardHookDiagnostics : IDisposable
 
     public bool RdpForegroundOnly { get; set; } = true;
 
+    public bool RequireFullScreenRdpWindow { get; set; } = true;
+
     public SyntheticMediaEventHandlingMode SyntheticMediaEventHandlingMode { get; set; } = SyntheticMediaEventHandlingMode.ApplyNormalSuppressionPolicy;
 
     public int SyntheticMarkerProcessId { get; set; } = Environment.ProcessId;
+
+    public Func<RdpInterceptionSnapshot>? InterceptionSnapshotProvider { get; set; }
 
     public void Enable()
     {
@@ -111,20 +115,49 @@ internal sealed class KeyboardHookDiagnostics : IDisposable
             {
                 var data = Marshal.PtrToStructure<RawInputInterop.KbdLlHookStruct>(lParam);
                 var isTrackedMediaKey = TrackedMediaVirtualKeys.Contains(data.VkCode);
-                var foregroundProcess = isTrackedMediaKey ? GetForegroundProcessName() : string.Empty;
-                var decision = KeyboardHookSuppressionPolicy.Evaluate(
-                    SuppressMediaKeys,
-                    RdpForegroundOnly,
-                    isTrackedMediaKey,
-                    foregroundProcess);
+                var isKeyDown = message is RawInputInterop.WM_KEYDOWN or RawInputInterop.WM_SYSKEYDOWN;
+                var isKeyUp = message is RawInputInterop.WM_KEYUP or RawInputInterop.WM_SYSKEYUP;
+                var snapshot = InterceptionSnapshotProvider?.Invoke() ?? RdpInterceptionSnapshot.Empty;
+                var foregroundProcess = isTrackedMediaKey ? snapshot.ForegroundProcessName : string.Empty;
+                var decision = RdpInterceptionPolicy.Evaluate(
+                    new RdpInterceptionPolicyInput(
+                        SuppressMediaKeys,
+                        RdpForegroundOnly,
+                        RequireFullScreenRdpWindow,
+                        isTrackedMediaKey,
+                        snapshot));
+
+                if (isTrackedMediaKey)
+                {
+                    lock (_suppressedKeyDownState)
+                    {
+                        if (isKeyDown)
+                        {
+                            _suppressedKeyDownState[data.VkCode] = decision.ShouldSuppress;
+                        }
+                        else if (isKeyUp && _suppressedKeyDownState.TryGetValue(data.VkCode, out var suppressedOnDown))
+                        {
+                            if (suppressedOnDown)
+                            {
+                                decision = decision with
+                                {
+                                    ShouldSuppress = true,
+                                    SuppressionReason = "SuppressedMatchedKeyUp"
+                                };
+                            }
+
+                            _suppressedKeyDownState.Remove(data.VkCode);
+                        }
+                    }
+                }
 
                 var extraInfo = unchecked((ulong)data.DwExtraInfo);
                 var isApplicationGenerated = SyntheticMediaDiagnostics.IsApplicationGeneratedMarker(extraInfo, SyntheticMarkerProcessId);
                 var syntheticDecision = SyntheticMediaDiagnostics.EvaluateSyntheticHookDecision(
                     SyntheticMediaEventHandlingMode,
                     isApplicationGenerated,
-                    decision.Suppress,
-                    decision.Reason);
+                    decision.ShouldSuppress,
+                    decision.SuppressionReason);
 
                 if (isTrackedMediaKey || CaptureAllKeys)
                 {
@@ -140,7 +173,7 @@ internal sealed class KeyboardHookDiagnostics : IDisposable
                         state,
                         isTrackedMediaKey,
                         syntheticDecision.Suppress,
-                        syntheticDecision.Reason,
+                        $"{syntheticDecision.Reason}; Eligibility={snapshot.EligibilityReason}; FullScreen={snapshot.IsFullScreen}; FullScreenReason={snapshot.FullScreenReason}",
                         foregroundProcess,
                         extraInfo,
                         syntheticDecision.IsApplicationGenerated));
@@ -178,27 +211,4 @@ internal sealed class KeyboardHookDiagnostics : IDisposable
         ulong ExtraInfo,
         bool IsApplicationGenerated);
 
-    private static string GetForegroundProcessName()
-    {
-        try
-        {
-            var foreground = RawInputInterop.GetForegroundWindow();
-            if (foreground == IntPtr.Zero)
-            {
-                return string.Empty;
-            }
-
-            RawInputInterop.GetWindowThreadProcessId(foreground, out var processId);
-            if (processId == 0)
-            {
-                return string.Empty;
-            }
-
-            return Process.GetProcessById((int)processId).ProcessName;
-        }
-        catch
-        {
-            return string.Empty;
-        }
-    }
 }

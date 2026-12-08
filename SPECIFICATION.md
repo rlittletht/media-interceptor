@@ -42,11 +42,29 @@ Use NAudio Core Audio MMDeviceEnumerator and default render endpoint (Role.Multi
 - Dispatch gating for Raw Input requests:
   - `Enable Local Media Actions` must be on.
   - Media suppression must be enabled.
-  - Foreground process must be recognized RDP client (`msrdc`/`mstsc`).
+	- Foreground process must be recognized RDP client (`msrdc`/`mstsc`).
+  - When `Require Full-Screen RDP Window` is enabled (default), the foreground RDP root window must be classified as full-screen.
 - Release reports (`usage=0x0000`) must not dispatch actions.
 - Non-volume action duplicates should be suppressed; repeated volume up/down events should remain dispatchable.
 - Dispatch execution must occur outside hook callback and Raw Input message handler.
 - Remaining limitation: suppression success has been observed after delayed hook reinstall, but hook precedence is not guaranteed in every timing state.
+
+### Phase 3 interception eligibility (RDP full-screen policy)
+- Foreground RDP detection alone is insufficient for automatic interception because non-full-screen Windows App foreground can still process local media keys natively, causing duplicate local effects when Raw Input also dispatches actions.
+- Interception eligibility must be evaluated through one shared policy used by:
+  - low-level keyboard hook suppression,
+  - Raw Input automatic local action dispatch,
+  - automatic keyboard hook lifecycle scheduling.
+- With `RDP Foreground Only` enabled and `Require Full-Screen RDP Window` enabled, tracked media keys are intercepted only when the foreground RDP window is full-screen.
+- Full-screen classification requirements:
+  - resolve foreground HWND to top-level root,
+  - exclude minimized windows (`IsIconic`),
+  - inspect `DWMWA_EXTENDED_FRAME_BOUNDS` with `GetWindowRect` fallback,
+  - compare against monitor bounds (not work area) and allow small pixel tolerance,
+  - support negative coordinates and virtual desktop spanning for multi-monitor full-screen sessions,
+  - treat maximized/zoomed state as diagnostic only and never sufficient evidence of full-screen.
+- Auto-hide taskbar edge case guard: if a window is zoomed and monitor work area equals monitor bounds, do not classify by monitor-bounds match alone as full-screen.
+- Window-state eligibility updates must not rely only on foreground-change events. Location/state transitions on the same foreground root window must refresh eligibility promptly.
 
 ## Phase 4 — optional suppression experiment
 Only after user approval. Evaluate WH_KEYBOARD_LL for observed media VKs, narrowly scoped and disabled by default. Raw Input cannot suppress events; low-level hooks cannot reliably identify the physical device and may not intercept all consumer HID paths or precede RDP capture. Keep callbacks fast, forward unrelated input, unhook on exit and provide a fail-open disable mechanism. Never suppress ordinary keys. Verify remote and local behavior independently; if unreliable, document limitation and leave disabled. Do not install drivers or change system policy.

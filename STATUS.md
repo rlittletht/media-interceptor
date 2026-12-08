@@ -1,6 +1,6 @@
 # Status
 
-Current phase: 4 automatic keyboard hook lifecycle management — implemented; awaiting manual validation.
+Current phase: 4 automatic keyboard hook lifecycle management + full-screen RDP eligibility policy — implemented; awaiting manual validation.
 
 ## Phase 1 implementation
 - Added `LocalMediaController.slnx`.
@@ -386,6 +386,45 @@ Perform manual Phase 3 validation locally with suppression + action dispatch ena
   - `LLKHF_INJECTED` events are still eligible for suppression.
   - Ordinary keyboard input is never suppressed.
   - Per-media-event diagnostics now include suppress/pass decision and reason (`SuppressionDisabled`, `ForegroundNotRdpClient`, `SuppressedRdpForeground`, `SuppressedGlobal`) plus hook foreground process name.
+
+## 2026-12-08 full-screen RDP eligibility policy update
+- Implemented shared interception eligibility policy across:
+  - low-level keyboard hook suppression,
+  - Raw Input automatic local action dispatch,
+  - automatic keyboard hook lifecycle policy.
+- Added `Require Full-Screen RDP Window` option (default `True`) and persisted user setting.
+- Revised RDP-only policy behavior:
+  - Non-RDP foreground: no suppression, no automatic dispatch.
+  - RDP normal/maximized/minimized: no suppression, no automatic dispatch.
+  - RDP full-screen: suppression + automatic dispatch enabled (subject to existing local-action/suppression toggles).
+- Added full-screen classifier and runtime snapshot monitoring:
+  - resolves foreground to root window,
+  - excludes minimized windows via `IsIconic`,
+  - evaluates `DWMWA_EXTENDED_FRAME_BOUNDS` with `GetWindowRect` fallback,
+  - compares against monitor bounds (not working area) with tolerance,
+  - supports virtual desktop spanning for multi-monitor full-screen sessions,
+  - includes guard against auto-hide taskbar maximized misclassification.
+- Added location-change refresh path (`EVENT_OBJECT_LOCATIONCHANGE`) for eligibility transitions without foreground changes.
+- Added interception diagnostics including foreground/root HWND, process+PID, class, style/exstyle, zoomed/iconic flags, window/frame/monitor/work/virtual bounds, full-screen reason, and final eligibility decision/reason.
+- Added/updated tests for full-screen policy/classifier/lifecycle transition behavior.
+
+### Automated validation (2026-12-08)
+- `dotnet build LocalMediaController.slnx` — passed.
+- `dotnet test tests\LocalMediaController.Tests\LocalMediaController.Tests.csproj -c Debug` — passed, 124 tests, 0 failures.
+
+### Manual validation required (gate)
+- Run locally with physical media keys and Windows App (`msrdc`) in each state:
+  1. Non-RDP foreground window: verify media actions execute exactly once via native Windows handling; no custom overlay from automatic interception.
+  2. RDP normal windowed: verify no suppression and no automatic local dispatch.
+  3. RDP maximized (not full-screen): verify no suppression and no automatic local dispatch.
+  4. Enter RDP full-screen: verify suppression + automatic local dispatch become active.
+  5. Exit full-screen back to maximized/normal without focus change: verify suppression/automatic dispatch become inactive immediately.
+  6. Repeat full-screen toggle transitions multiple times without changing foreground focus.
+  7. Validate volume up/down/mute and play/pause/next/previous/stop in each state.
+  8. Verify native and custom overlays are not duplicated in non-eligible states.
+  9. Verify multi-monitor full-screen behavior (including negative monitor coordinates if available).
+  10. Verify manual local action buttons and experimental command buttons still work regardless of eligibility state.
+- Stop after these checks for user confirmation before any further phase changes.
 
 ## 2026-12-08 WM_HOTKEY Pandora discovery diagnostics update
 - Extended the experimental WM_HOTKEY diagnostics panel with **Find Pandora Window**.

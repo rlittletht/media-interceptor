@@ -104,55 +104,110 @@ public class InputMapperTests
     }
 
     [Fact]
-    public void SuppressionPolicyNeverSuppressesNonMediaKeys()
+    public void InterceptionPolicyNeverSuppressesNonMediaKeys()
     {
-        var decision = KeyboardHookSuppressionPolicy.Evaluate(
-            suppressMediaKeys: true,
-            rdpForegroundOnly: true,
-            isTrackedMediaVirtualKey: false,
-            foregroundProcessName: "msrdc");
+        var snapshot = BuildSnapshot("msrdc", isFullScreen: true, isIconic: false, eligibilityReason: "EligibleRdpFullScreen");
+        var decision = RdpInterceptionPolicy.Evaluate(
+            new RdpInterceptionPolicyInput(
+                SuppressMediaKeysEnabled: true,
+                RdpForegroundOnly: true,
+                RequireFullScreenRdpWindow: true,
+                IsTrackedMediaVirtualKey: false,
+                Snapshot: snapshot));
 
-        Assert.False(decision.Suppress);
-        Assert.Equal("NotMediaVirtualKey", decision.Reason);
+        Assert.False(decision.ShouldSuppress);
+        Assert.Equal("NotMediaVirtualKey", decision.SuppressionReason);
     }
 
     [Fact]
-    public void SuppressionPolicySuppressesMediaKeysForRdpWhenEnabled()
+    public void InterceptionPolicySuppressesMediaKeysForRdpFullScreenWhenEnabled()
     {
-        var decision = KeyboardHookSuppressionPolicy.Evaluate(
-            suppressMediaKeys: true,
-            rdpForegroundOnly: true,
-            isTrackedMediaVirtualKey: true,
-            foregroundProcessName: "mstsc");
+        var snapshot = BuildSnapshot("mstsc", isFullScreen: true, isIconic: false, eligibilityReason: "EligibleRdpFullScreen");
+        var decision = RdpInterceptionPolicy.Evaluate(
+            new RdpInterceptionPolicyInput(
+                SuppressMediaKeysEnabled: true,
+                RdpForegroundOnly: true,
+                RequireFullScreenRdpWindow: true,
+                IsTrackedMediaVirtualKey: true,
+                Snapshot: snapshot));
 
-        Assert.True(decision.Suppress);
-        Assert.Equal("SuppressedRdpForeground", decision.Reason);
+        Assert.True(decision.ShouldSuppress);
+        Assert.Equal("SuppressedRdpFullScreen", decision.SuppressionReason);
         Assert.True(decision.IsRdpForeground);
     }
 
     [Fact]
-    public void SuppressionPolicyPassesMediaKeysWhenRdpOnlyAndForegroundIsNotRdp()
+    public void InterceptionPolicyPassesMediaKeysWhenRdpOnlyAndForegroundIsNotRdp()
     {
-        var decision = KeyboardHookSuppressionPolicy.Evaluate(
-            suppressMediaKeys: true,
-            rdpForegroundOnly: true,
-            isTrackedMediaVirtualKey: true,
-            foregroundProcessName: "notepad");
+        var snapshot = BuildSnapshot("notepad", isFullScreen: false, isIconic: false, eligibilityReason: "ForegroundNotRdpClient");
+        var decision = RdpInterceptionPolicy.Evaluate(
+            new RdpInterceptionPolicyInput(
+                SuppressMediaKeysEnabled: true,
+                RdpForegroundOnly: true,
+                RequireFullScreenRdpWindow: true,
+                IsTrackedMediaVirtualKey: true,
+                Snapshot: snapshot));
 
-        Assert.False(decision.Suppress);
-        Assert.Equal("ForegroundNotRdpClient", decision.Reason);
+        Assert.False(decision.ShouldSuppress);
+        Assert.Equal("ForegroundNotRdpClient", decision.SuppressionReason);
     }
 
     [Fact]
-    public void SuppressionPolicySuppressesMediaKeysGloballyWhenRdpOnlyDisabled()
+    public void InterceptionPolicySuppressesMediaKeysGloballyWhenRdpOnlyDisabled()
     {
-        var decision = KeyboardHookSuppressionPolicy.Evaluate(
-            suppressMediaKeys: true,
-            rdpForegroundOnly: false,
-            isTrackedMediaVirtualKey: true,
-            foregroundProcessName: "notepad");
+        var snapshot = BuildSnapshot("notepad", isFullScreen: false, isIconic: false, eligibilityReason: "ForegroundNotRdpClient");
+        var decision = RdpInterceptionPolicy.Evaluate(
+            new RdpInterceptionPolicyInput(
+                SuppressMediaKeysEnabled: true,
+                RdpForegroundOnly: false,
+                RequireFullScreenRdpWindow: true,
+                IsTrackedMediaVirtualKey: true,
+                Snapshot: snapshot));
 
-        Assert.True(decision.Suppress);
-        Assert.Equal("SuppressedGlobal", decision.Reason);
+        Assert.True(decision.ShouldSuppress);
+        Assert.Equal("SuppressedGlobal", decision.SuppressionReason);
+    }
+
+    private static RdpInterceptionSnapshot BuildSnapshot(string processName, bool isFullScreen, bool isIconic, string eligibilityReason)
+    {
+        var isRdp = KeyboardHookSuppressionPolicy.IsRdpForegroundProcess(processName);
+        return new RdpInterceptionSnapshot(
+            processName,
+            1,
+            (nint)0x100,
+            (nint)0x100,
+            "Chrome_WidgetWin_0",
+            0,
+            0,
+            false,
+            isIconic,
+            isRdp,
+            isFullScreen,
+            isFullScreen ? "MatchesMonitorBoundsExtendedFrame" : "BoundsDoNotMatchMonitor",
+            isRdp && !isIconic && isFullScreen,
+            eligibilityReason,
+            true,
+            0,
+            0,
+            100,
+            100,
+            true,
+            0,
+            0,
+            100,
+            100,
+            0,
+            0,
+            100,
+            100,
+            0,
+            0,
+            100,
+            90,
+            false,
+            0,
+            0,
+            100,
+            100);
     }
 }
