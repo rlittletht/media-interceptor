@@ -35,6 +35,21 @@ namespace LocalMediaController.Properties
                 this["RequireFullScreenRdpWindow"] = value;
             }
         }
+
+        [global::System.Configuration.UserScopedSettingAttribute()]
+        [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
+        [global::System.Configuration.DefaultSettingValueAttribute("False")]
+        public bool CaptureWindowsKeyShortcuts
+        {
+            get
+            {
+                return ((bool)(this["CaptureWindowsKeyShortcuts"]));
+            }
+            set
+            {
+                this["CaptureWindowsKeyShortcuts"] = value;
+            }
+        }
     }
 }
 #pragma warning restore

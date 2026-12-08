@@ -59,6 +59,7 @@ public partial class MainWindow : Window
     private bool _interceptionEligibleSnapshot;
     private bool _rdpForegroundSnapshot;
     private bool _isTrackedMediaSuppressionEnabledSnapshot;
+    private bool _shortcutCaptureEnabledSnapshot;
     private readonly object _rdpSnapshotGate = new();
     private RdpInterceptionSnapshot _lastRdpSnapshot = RdpInterceptionSnapshot.Empty;
     private string? _lastEligibilityLogKey;
@@ -66,6 +67,7 @@ public partial class MainWindow : Window
     private readonly Dictionary<ushort, DateTimeOffset> _syntheticMediaKeyWindow = new();
     private SyntheticMediaEventHandlingMode _syntheticHandlingMode = SyntheticMediaEventHandlingMode.ApplyNormalSuppressionPolicy;
     private readonly SyntheticMediaMarker _syntheticMediaMarker = SyntheticMediaDiagnostics.CreateMarker(Environment.ProcessId);
+    private WindowsShortcutCaptureSnapshot _shortcutCaptureSnapshot = new(ShortcutCaptureState.Idle, "(none)", "(none)", 0, null);
     private static readonly HashSet<string> ExcludedWindowProcesses = new(StringComparer.OrdinalIgnoreCase)
     {
         "msrdc",
@@ -95,6 +97,7 @@ public partial class MainWindow : Window
         InitializeComponent();
         LoadUserSettings();
         _keyboardHookDiagnostics = new KeyboardHookDiagnostics(SetStatus, AddKeyboardHookDiagnostic, AddKeyboardHookLifecycleLog);
+        _keyboardHookDiagnostics.ShortcutCaptureSnapshotChanged += HandleShortcutCaptureSnapshotChanged;
         _directHidDiagnostics = new DirectHidDiagnostics(SetStatus, AddDirectHidDiagnostic);
         _volumeService = new NAudioVolumeService();
         _gsmtcPlaybackBackend = new GsmtcMediaPlaybackService(QueueDispatchDiagnostic);
@@ -132,6 +135,7 @@ public partial class MainWindow : Window
         _ = RefreshLocalMediaSessionsAsync("Startup");
         RefreshApplicationWindows();
         UpdateHotKeyPreview();
+        UpdateShortcutCaptureStatusUi();
         _initializingUi = false;
     }
 
@@ -503,7 +507,9 @@ public partial class MainWindow : Window
         Volatile.Write(ref _rdpForegroundOnlySnapshot, RdpForegroundOnlyCheckBox.IsChecked != false);
         Volatile.Write(ref _requireFullScreenRdpSnapshot, RequireFullScreenRdpCheckBox.IsChecked != false);
         Volatile.Write(ref _isTrackedMediaSuppressionEnabledSnapshot, SuppressMediaKeysCheckBox.IsChecked == true);
+        Volatile.Write(ref _shortcutCaptureEnabledSnapshot, CaptureWindowsShortcutsCheckBox.IsChecked == true);
         RefreshRdpInterceptionSnapshot("ConfigurationChanged");
+        UpdateShortcutCaptureStatusUi();
     }
 
     private void ApplyKeyboardHookOptions()
@@ -512,7 +518,9 @@ public partial class MainWindow : Window
         _keyboardHookDiagnostics.SuppressMediaKeys = SuppressMediaKeysCheckBox.IsChecked == true;
         _keyboardHookDiagnostics.RdpForegroundOnly = RdpForegroundOnlyCheckBox.IsChecked != false;
         _keyboardHookDiagnostics.RequireFullScreenRdpWindow = RequireFullScreenRdpCheckBox.IsChecked != false;
+        _keyboardHookDiagnostics.CaptureWindowsKeyShortcuts = CaptureWindowsShortcutsCheckBox.IsChecked == true;
         _keyboardHookDiagnostics.InterceptionSnapshotProvider = GetLastRdpSnapshot;
+        _keyboardHookDiagnostics.ShortcutEligibilityProvider = IsShortcutCaptureEligible;
     }
 
     private void ReinstallKeyboardHook_Click(object sender, RoutedEventArgs e)
@@ -595,8 +603,48 @@ public partial class MainWindow : Window
         var foreground = GetForegroundWindowSummary();
         var line =
             $"{diagnostic.Timestamp:O} | KeyboardHook | Foreground={foreground} | VK=0x{diagnostic.VirtualKey:X2} " +
-            $"| Scan=0x{diagnostic.ScanCode:X2} | Flags=0x{diagnostic.Flags:X8} | Extra=0x{diagnostic.ExtraInfo:X} | Tick={diagnostic.TickTimestamp} | {classification} | {syntheticInfo} | {decision} | {diagnostic.State}";
+            $"| Scan=0x{diagnostic.ScanCode:X2} | Flags=0x{diagnostic.Flags:X8} | Extra=0x{diagnostic.ExtraInfo:X} | Tick={diagnostic.TickTimestamp} | Extended={diagnostic.IsExtended} | Injected={diagnostic.IsInjectedFlag} | CaptureBefore={diagnostic.CaptureStateBefore} | CaptureAfter={diagnostic.CaptureStateAfter} | Modifiers={diagnostic.ModifierState} | SuppressedKeys={diagnostic.SuppressedKeys} | Shortcut={diagnostic.RecognizedShortcut ?? "(none)"} | ShortcutCount={diagnostic.ShortcutRecognitionCount} | {classification} | {syntheticInfo} | {decision} | {diagnostic.State}";
         QueueDiagnostic(line);
+
+        if (diagnostic.RecognizedShortcut is not null)
+        {
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCapture | stage=Recognized | shortcut={diagnostic.RecognizedShortcut} | count={diagnostic.ShortcutRecognitionCount}");
+        }
+    }
+
+    private bool IsShortcutCaptureEligible()
+    {
+        var shortcutEnabled = Volatile.Read(ref _shortcutCaptureEnabledSnapshot);
+        var eligible = Volatile.Read(ref _interceptionEligibleSnapshot);
+        return shortcutEnabled && eligible;
+    }
+
+    private void HandleShortcutCaptureSnapshotChanged(WindowsShortcutCaptureSnapshot snapshot)
+    {
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.BeginInvoke(() => HandleShortcutCaptureSnapshotChanged(snapshot));
+            return;
+        }
+
+        _shortcutCaptureSnapshot = snapshot;
+        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCapture | stage=StateTransition | state={snapshot.State} | modifiers={snapshot.ModifierState} | suppressed={snapshot.SuppressedKeys} | last={snapshot.LastRecognizedShortcut ?? "(none)"} | count={snapshot.RecognitionCount}");
+        UpdateShortcutCaptureStatusUi();
+    }
+
+    private void UpdateShortcutCaptureStatusUi()
+    {
+        var shortcutEnabled = CaptureWindowsShortcutsCheckBox.IsChecked == true;
+        var eligible = Volatile.Read(ref _interceptionEligibleSnapshot);
+        var snapshot = _shortcutCaptureSnapshot;
+
+        ShortcutCaptureEnabledStateText.Text = $"Shortcut capture enabled: {(shortcutEnabled ? "Yes" : "No")}";
+        ShortcutCaptureEligibilityStateText.Text = $"Shortcut capture eligible (full-screen RDP policy): {(eligible ? "Yes" : "No")}";
+        ShortcutCaptureStateText.Text = $"Capture state: {snapshot.State}";
+        ShortcutCaptureModifiersText.Text = $"Pressed modifiers: {snapshot.ModifierState}";
+        ShortcutCaptureSuppressedKeysText.Text = $"Suppressed keys: {snapshot.SuppressedKeys}";
+        ShortcutCaptureLastShortcutText.Text = $"Last shortcut: {snapshot.LastRecognizedShortcut ?? "(none)"}";
+        ShortcutCaptureRecognitionCountText.Text = $"Shortcut recognitions: {snapshot.RecognitionCount}";
     }
 
     private void AddDirectHidDiagnostic(DirectHidDiagnostics.DirectHidDiagnosticEvent diagnostic)
@@ -751,13 +799,15 @@ public partial class MainWindow : Window
         }
 
         PersistRequireFullScreenSetting();
+        PersistShortcutCaptureSetting();
         ApplyKeyboardHookOptions();
         UpdateDispatchConfigurationSnapshot();
         _keyboardHookDiagnostics.InterceptionSnapshotProvider = GetLastRdpSnapshot;
         SetStatus(
             $"KeyboardHook suppression {(SuppressMediaKeysCheckBox.IsChecked == true ? "enabled" : "disabled")}; " +
             $"RDP foreground only {(RdpForegroundOnlyCheckBox.IsChecked == true ? "enabled" : "disabled")}; " +
-            $"Require full-screen RDP {(RequireFullScreenRdpCheckBox.IsChecked == true ? "enabled" : "disabled")}");
+            $"Require full-screen RDP {(RequireFullScreenRdpCheckBox.IsChecked == true ? "enabled" : "disabled")}; " +
+            $"Shortcut capture {(CaptureWindowsShortcutsCheckBox.IsChecked == true ? "enabled" : "disabled")}");
     }
 
     private void EnableLocalMediaActionsChanged(object sender, RoutedEventArgs e)
@@ -1149,6 +1199,8 @@ public partial class MainWindow : Window
                 ScheduleAutomaticReinstall(lifecycleDecision);
             }
         }
+
+        UpdateShortcutCaptureStatusUi();
     }
 
     private static string FormatRect(int left, int top, int right, int bottom)
@@ -2141,6 +2193,7 @@ public partial class MainWindow : Window
     private void Window_Closing(object? sender, CancelEventArgs e)
     {
         PersistRequireFullScreenSetting();
+        PersistShortcutCaptureSetting();
 
         if (_keyboardHookReinstallTimer is not null)
         {
@@ -2175,6 +2228,7 @@ public partial class MainWindow : Window
         _dispatchWorker.Dispose();
         _directHidDiagnostics.Dispose();
         _keyboardHookDiagnostics.Dispose();
+        _keyboardHookDiagnostics.ShortcutCaptureSnapshotChanged -= HandleShortcutCaptureSnapshotChanged;
         _rawInputManager?.Dispose();
     }
 
@@ -2215,11 +2269,13 @@ public partial class MainWindow : Window
         try
         {
             RequireFullScreenRdpCheckBox.IsChecked = Properties.Settings.Default.RequireFullScreenRdpWindow;
+            CaptureWindowsShortcutsCheckBox.IsChecked = Properties.Settings.Default.CaptureWindowsKeyShortcuts;
         }
         catch (ConfigurationErrorsException exception)
         {
             QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | Settings | stage=LoadFailed | key=RequireFullScreenRdpWindow | error={exception.Message}");
             RequireFullScreenRdpCheckBox.IsChecked = true;
+            CaptureWindowsShortcutsCheckBox.IsChecked = false;
         }
     }
 
@@ -2233,6 +2289,19 @@ public partial class MainWindow : Window
         catch (ConfigurationErrorsException exception)
         {
             QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | Settings | stage=SaveFailed | key=RequireFullScreenRdpWindow | error={exception.Message}");
+        }
+    }
+
+    private void PersistShortcutCaptureSetting()
+    {
+        try
+        {
+            Properties.Settings.Default.CaptureWindowsKeyShortcuts = CaptureWindowsShortcutsCheckBox.IsChecked == true;
+            Properties.Settings.Default.Save();
+        }
+        catch (ConfigurationErrorsException exception)
+        {
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | Settings | stage=SaveFailed | key=CaptureWindowsKeyShortcuts | error={exception.Message}");
         }
     }
 

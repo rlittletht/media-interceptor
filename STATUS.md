@@ -1,6 +1,6 @@
 # Status
 
-Current phase: 4 automatic keyboard hook lifecycle management + full-screen RDP eligibility policy — implemented; awaiting manual validation.
+Current phase: 4 automatic keyboard hook lifecycle management + full-screen RDP eligibility policy + experimental Windows-key shortcut capture — implemented; awaiting manual validation.
 
 ## Phase 1 implementation
 - Added `LocalMediaController.slnx`.
@@ -425,6 +425,62 @@ Perform manual Phase 3 validation locally with suppression + action dispatch ena
   9. Verify multi-monitor full-screen behavior (including negative monitor coordinates if available).
   10. Verify manual local action buttons and experimental command buttons still work regardless of eligibility state.
 - Stop after these checks for user confirmation before any further phase changes.
+
+## 2026-12-09 experimental Windows-key shortcut capture update
+- Added experimental option `Capture Windows Key Shortcuts` (default off), persisted as user setting.
+- Added dedicated Core shortcut capture state machine with:
+  - Windows-key-first start requirement (`VK_LWIN` or `VK_RWIN`),
+  - key-down/key-up physical state tracking,
+  - suppression-release latch/drain behavior,
+  - recognition of multiple primary keys while Windows key remains held,
+  - auto-repeat suppression,
+  - injected-event capture-start guard,
+  - normalized shortcut representation + readable shortcut names.
+- Integrated shortcut capture into existing `WH_KEYBOARD_LL` path (no additional hook), while preserving media-key handling on existing policy path.
+- Added shortcut diagnostics/status UI section showing:
+  - capture enabled,
+  - eligibility,
+  - capture state,
+  - pressed modifiers,
+  - suppressed keys,
+  - last recognized shortcut,
+  - recognition count.
+- Extended keyboard hook diagnostics for ordinary keys with:
+  - extended-key and injected flags,
+  - capture state before/after,
+  - modifier/suppressed-key snapshots,
+  - recognized shortcut details.
+- No command execution was implemented in this phase.
+
+### Automated validation (2026-12-09)
+- `dotnet build LocalMediaController.slnx` — passed.
+- `dotnet test tests\LocalMediaController.Tests\LocalMediaController.Tests.csproj -c Debug` — passed, 144 tests, 0 failures.
+
+### Manual validation required (gate)
+- Enable `Capture Windows Key Shortcuts` and keep existing full-screen RDP eligibility requirements active.
+- Validate qualifying sequences (Windows-key-first):
+  1. `Win+E`
+  2. `Win+Ctrl+1`
+  3. `Win+Shift+S`
+  4. `Win+Ctrl+Alt+F12`
+  5. `Win+Left`
+  6. `Win+NumPad1`
+- Validate nonqualifying sequences are not captured/suppressed:
+  1. `Ctrl+Win+1`
+  2. `Shift+Win+S`
+  3. `Alt+Win+F4`
+  4. `Ctrl+C`
+  5. `Alt+Tab`
+- Validate release-drain behavior:
+  - release primary before/after Windows key,
+  - disable feature mid-sequence,
+  - exit full-screen/lose eligibility mid-sequence,
+  - confirm outstanding suppressed key-up events are drained and no stuck modifiers remain.
+- Validate media key behavior remains unchanged:
+  - existing media interception/dispatch still works,
+  - no duplicate media actions,
+  - no accidental suppression of media keys by shortcut feature.
+- Stop after these checks for user confirmation before command-mapping/execution phase work.
 
 ## 2026-12-08 WM_HOTKEY Pandora discovery diagnostics update
 - Extended the experimental WM_HOTKEY diagnostics panel with **Find Pandora Window**.

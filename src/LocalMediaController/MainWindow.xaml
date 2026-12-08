@@ -26,6 +26,7 @@
             <CheckBox x:Name="RawInputEnabledCheckBox" Content="Enable RawInput" IsChecked="True" Margin="0,0,16,0" Checked="RawInputEnabledChanged" Unchecked="RawInputEnabledChanged"/>
             <CheckBox x:Name="KeyboardHookEnabledCheckBox" Content="Enable KeyboardHook" IsChecked="True" Margin="0,0,16,0" Checked="KeyboardHookEnabledChanged" Unchecked="KeyboardHookEnabledChanged"/>
             <CheckBox x:Name="KeyboardHookAllKeysCheckBox" Content="KeyboardHook capture all keys (diagnostic)" IsChecked="False" Margin="0,0,16,0" Checked="KeyboardHookAllKeysChanged" Unchecked="KeyboardHookAllKeysChanged"/>
+            <CheckBox x:Name="CaptureWindowsShortcutsCheckBox" Content="Capture Windows Key Shortcuts (experimental)" IsChecked="False" Margin="0,0,16,0" Checked="SuppressionOptionsChanged" Unchecked="SuppressionOptionsChanged"/>
             <CheckBox x:Name="SuppressMediaKeysCheckBox" Content="Suppress Media Keys" IsChecked="True" Margin="0,0,16,0" Checked="SuppressionOptionsChanged" Unchecked="SuppressionOptionsChanged"/>
             <CheckBox x:Name="RdpForegroundOnlyCheckBox" Content="RDP Foreground Only" IsChecked="True" Margin="0,0,16,0" Checked="SuppressionOptionsChanged" Unchecked="SuppressionOptionsChanged"/>
             <CheckBox x:Name="RequireFullScreenRdpCheckBox" Content="Require Full-Screen RDP Window" IsChecked="True" Margin="0,0,16,0" Checked="SuppressionOptionsChanged" Unchecked="SuppressionOptionsChanged"/>
@@ -70,11 +71,20 @@
             </WrapPanel>
         </GroupBox>
 
-        <DockPanel Grid.Row="4" Margin="0,0,0,4">
-            <TextBlock Foreground="#555"
-                       Text="Diagnostics include RawInput, KeyboardHook and DirectHid. Local media actions are optional and disabled by default."/>
-            <TextBlock x:Name="KeyboardHookCallbackCountText" Margin="16,0,0,0" Foreground="#555" FontFamily="Consolas"/>
-        </DockPanel>
+        <GroupBox Grid.Row="4" Header="Hook diagnostics status" Margin="0,0,0,6">
+            <StackPanel Margin="8,4,8,8">
+                <TextBlock Foreground="#555"
+                           Text="Diagnostics include RawInput, KeyboardHook and DirectHid. Local media actions are optional and disabled by default."/>
+                <TextBlock x:Name="KeyboardHookCallbackCountText" Margin="0,4,0,2" Foreground="#555" FontFamily="Consolas"/>
+                <TextBlock x:Name="ShortcutCaptureEnabledStateText" Foreground="#555" FontFamily="Consolas"/>
+                <TextBlock x:Name="ShortcutCaptureEligibilityStateText" Foreground="#555" FontFamily="Consolas"/>
+                <TextBlock x:Name="ShortcutCaptureStateText" Foreground="#555" FontFamily="Consolas"/>
+                <TextBlock x:Name="ShortcutCaptureModifiersText" Foreground="#555" FontFamily="Consolas"/>
+                <TextBlock x:Name="ShortcutCaptureSuppressedKeysText" Foreground="#555" FontFamily="Consolas"/>
+                <TextBlock x:Name="ShortcutCaptureLastShortcutText" Foreground="#555" FontFamily="Consolas"/>
+                <TextBlock x:Name="ShortcutCaptureRecognitionCountText" Foreground="#555" FontFamily="Consolas"/>
+            </StackPanel>
+        </GroupBox>
 
         <GroupBox Grid.Row="5" Header="Local media sessions" Margin="0,0,0,6">
             <DockPanel Margin="8,4,8,8">

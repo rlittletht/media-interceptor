@@ -54,4 +54,15 @@
 | Refresh eligibility on both foreground and location-change window events | RDP windows can enter/exit full-screen without focus loss or HWND change; eligibility must track transitions promptly | Implemented |
 | Persist `Require Full-Screen RDP Window` as user setting | Allows default-safe behavior while preserving prior foreground-only behavior for diagnostics when explicitly disabled | Implemented |
 
+## 2026-12-09
+
+| Decision | Rationale | Status |
+|---|---|---|
+| Implement Windows-key shortcut capture as experimental and opt-in (`Capture Windows Key Shortcuts`, default off) | Preserves current validated media-control behavior while enabling controlled diagnostics for ordinary shortcut interception in full-screen RDP | Implemented |
+| Reuse existing full-screen RDP eligibility snapshot for shortcut capture start | Keeps eligibility criteria centralized and consistent across interception features | Implemented |
+| Keep shortcut recognition in existing `WH_KEYBOARD_LL` path (no second hook, no Raw Input shortcut dispatch) | Avoids duplicated pipelines and state drift; minimizes additional hook/lifecycle complexity | Implemented |
+| Require Windows-key-first sequence start with no non-Windows key already held | Enforces explicit local capture intent and prevents accidental interception of ordinary modifier-first combinations | Implemented |
+| Maintain explicit suppression-release drain state when eligibility/option changes mid-sequence | Prevents stuck modifier/key states and ensures key-up suppression consistency for keys whose key-down was suppressed | Implemented |
+| Separate shortcut capture from command execution in this phase | Limits risk and keeps scope focused on capture/suppression/diagnostics evidence before adding executable mappings | Implemented |
+
 Add dated entries for implementation choices, alternatives and evidence. Do not mark hypotheses verified without test results.

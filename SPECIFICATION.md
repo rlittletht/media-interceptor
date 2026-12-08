@@ -69,6 +69,24 @@ Use NAudio Core Audio MMDeviceEnumerator and default render endpoint (Role.Multi
 ## Phase 4 — optional suppression experiment
 Only after user approval. Evaluate WH_KEYBOARD_LL for observed media VKs, narrowly scoped and disabled by default. Raw Input cannot suppress events; low-level hooks cannot reliably identify the physical device and may not intercept all consumer HID paths or precede RDP capture. Keep callbacks fast, forward unrelated input, unhook on exit and provide a fail-open disable mechanism. Never suppress ordinary keys. Verify remote and local behavior independently; if unreliable, document limitation and leave disabled. Do not install drivers or change system policy.
 
+## Phase 4 experimental extension — Windows-key shortcut capture (current)
+- Add experimental option `Capture Windows Key Shortcuts` (default off).
+- Shortcut capture activation is independent from media suppression toggles and dispatch toggles.
+- Eligibility to start capture reuses existing full-screen RDP interception eligibility snapshot.
+- Capture behavior is implemented only in existing `WH_KEYBOARD_LL`; do not add a separate hook or Raw Input shortcut dispatch path.
+- Capture sequence must start with `VK_LWIN` or `VK_RWIN` while no non-Windows key is already held.
+- Additional modifiers (`Ctrl`, `Alt`, `Shift`) may be pressed after Windows key down.
+- Recognize arbitrary primary keys (letters, digits, function keys, arrows, numpad, etc.).
+- Suppress Windows-key-only presses and all captured sequence key-up events even when eligibility is lost mid-sequence.
+- If eligibility is lost or feature is disabled mid-sequence, stop recognizing new shortcuts and drain outstanding suppressed key releases.
+- Ignore injected events for capture-start eligibility; they are diagnostic only.
+- Shortcut representation includes normalized modifier set and primary key details (`VK`, scan code, extended flag) and readable names (for example `Win+Ctrl+1`, `Win+NumPad1`) for future command mapping.
+- Scope restriction for this phase:
+  - no command execution,
+  - no process launch,
+  - no synthetic reinjection,
+  - no final mapping/configuration UI.
+
 ## Phase 5 — mappings and configuration
 Map device identity plus observed input signature to local action. Support enable/disable, volume step, repeat behavior and optional target media session. Persist versioned JSON under LocalApplicationData/LocalMediaController with safe defaults and atomic replacement. Device handles are transient; use device path and available identifiers, support remapping after reconnect. Provide a learn-input mode with explicit consent. Avoid storing ordinary keyboard events.
 

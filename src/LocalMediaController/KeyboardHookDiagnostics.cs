@@ -24,6 +24,8 @@ internal sealed class KeyboardHookDiagnostics : IDisposable
     private IntPtr _hookHandle;
     private long _callbackCount;
     private readonly Dictionary<uint, bool> _suppressedKeyDownState = new();
+    private readonly object _shortcutGate = new();
+    private readonly WindowsShortcutCaptureStateMachine _shortcutCapture = new();
 
     public KeyboardHookDiagnostics(Action<string> status, Action<HookDiagnosticEvent> diagnostic, Action<string> lifecycleLog)
     {
@@ -44,17 +46,28 @@ internal sealed class KeyboardHookDiagnostics : IDisposable
 
     public bool RequireFullScreenRdpWindow { get; set; } = true;
 
+    public bool CaptureWindowsKeyShortcuts { get; set; }
+
     public SyntheticMediaEventHandlingMode SyntheticMediaEventHandlingMode { get; set; } = SyntheticMediaEventHandlingMode.ApplyNormalSuppressionPolicy;
 
     public int SyntheticMarkerProcessId { get; set; } = Environment.ProcessId;
 
     public Func<RdpInterceptionSnapshot>? InterceptionSnapshotProvider { get; set; }
 
+    public Func<bool>? ShortcutEligibilityProvider { get; set; }
+
+    public event Action<WindowsShortcutCaptureSnapshot>? ShortcutCaptureSnapshotChanged;
+
     public void Enable()
     {
         if (IsEnabled)
         {
             return;
+        }
+
+        lock (_shortcutGate)
+        {
+            _shortcutCapture.Reset();
         }
 
         _callback = HookProc;
@@ -76,6 +89,11 @@ internal sealed class KeyboardHookDiagnostics : IDisposable
     {
         if (_hookHandle == IntPtr.Zero)
         {
+            lock (_shortcutGate)
+            {
+                _shortcutCapture.Reset();
+            }
+
             _callback = null;
             return;
         }
@@ -90,6 +108,18 @@ internal sealed class KeyboardHookDiagnostics : IDisposable
             _lifecycleLog($"{DateTimeOffset.Now:O} | KeyboardHookLifecycle | uninstall failed | hhook=0x{handle.ToInt64():X} | win32=0x{error:X8}");
             throw new Win32Exception(error, $"UnhookWindowsHookEx failed with Win32 error {error}");
         }
+
+        lock (_shortcutGate)
+        {
+            _shortcutCapture.Reset();
+        }
+
+        lock (_suppressedKeyDownState)
+        {
+            _suppressedKeyDownState.Clear();
+        }
+
+        ShortcutCaptureSnapshotChanged?.Invoke(_shortcutCapture.Snapshot);
 
         _lifecycleLog($"{DateTimeOffset.Now:O} | KeyboardHookLifecycle | uninstalled | hhook=0x{handle.ToInt64():X}");
         _status("KeyboardHook disabled");
@@ -117,6 +147,8 @@ internal sealed class KeyboardHookDiagnostics : IDisposable
                 var isTrackedMediaKey = TrackedMediaVirtualKeys.Contains(data.VkCode);
                 var isKeyDown = message is RawInputInterop.WM_KEYDOWN or RawInputInterop.WM_SYSKEYDOWN;
                 var isKeyUp = message is RawInputInterop.WM_KEYUP or RawInputInterop.WM_SYSKEYUP;
+                var isInjectedFlag = (data.Flags & RawInputInterop.LLKHF_INJECTED) != 0;
+                var isExtended = (data.Flags & RawInputInterop.LLKHF_EXTENDED) != 0;
                 var snapshot = InterceptionSnapshotProvider?.Invoke() ?? RdpInterceptionSnapshot.Empty;
                 var foregroundProcess = isTrackedMediaKey ? snapshot.ForegroundProcessName : string.Empty;
                 var decision = RdpInterceptionPolicy.Evaluate(
@@ -151,6 +183,30 @@ internal sealed class KeyboardHookDiagnostics : IDisposable
                     }
                 }
 
+                WindowsShortcutCaptureResult shortcutResult;
+                lock (_shortcutGate)
+                {
+                    shortcutResult = _shortcutCapture.Process(new WindowsShortcutCaptureInput(
+                        data.VkCode,
+                        data.ScanCode,
+                        isExtended,
+                        isInjectedFlag,
+                        isKeyDown,
+                        isKeyUp,
+                        CaptureWindowsKeyShortcuts,
+                        ShortcutEligibilityProvider?.Invoke() ?? false,
+                        isTrackedMediaKey));
+                }
+
+                if (shortcutResult.StateBefore != shortcutResult.StateAfter || shortcutResult.RecognizedShortcutName is not null)
+                {
+                    ShortcutCaptureSnapshotChanged?.Invoke(_shortcutCapture.Snapshot);
+                }
+
+                var shortcutSuppressed = shortcutResult.ShouldSuppress;
+                var shortcutReason = shortcutResult.Reason;
+                var recognizedShortcut = shortcutResult.RecognizedShortcutName;
+
                 var extraInfo = unchecked((ulong)data.DwExtraInfo);
                 var isApplicationGenerated = SyntheticMediaDiagnostics.IsApplicationGeneratedMarker(extraInfo, SyntheticMarkerProcessId);
                 var syntheticDecision = SyntheticMediaDiagnostics.EvaluateSyntheticHookDecision(
@@ -172,14 +228,27 @@ internal sealed class KeyboardHookDiagnostics : IDisposable
                         data.Time,
                         state,
                         isTrackedMediaKey,
-                        syntheticDecision.Suppress,
-                        $"{syntheticDecision.Reason}; Eligibility={snapshot.EligibilityReason}; FullScreen={snapshot.IsFullScreen}; FullScreenReason={snapshot.FullScreenReason}",
+                        syntheticDecision.Suppress || shortcutSuppressed,
+                        $"{syntheticDecision.Reason}; Shortcut={shortcutReason}; Capture={shortcutResult.StateBefore}->{shortcutResult.StateAfter}; Modifiers={shortcutResult.ModifierState}; SuppressedKeys={shortcutResult.SuppressedKeys}; Recognized={recognizedShortcut ?? "(none)"}; Eligibility={snapshot.EligibilityReason}; FullScreen={snapshot.IsFullScreen}; FullScreenReason={snapshot.FullScreenReason}",
                         foregroundProcess,
                         extraInfo,
-                        syntheticDecision.IsApplicationGenerated));
+                        syntheticDecision.IsApplicationGenerated,
+                        shortcutResult.StateBefore.ToString(),
+                        shortcutResult.StateAfter.ToString(),
+                        shortcutResult.ModifierState,
+                        shortcutResult.SuppressedKeys,
+                        recognizedShortcut,
+                        shortcutResult.RecognitionCount,
+                        isExtended,
+                        isInjectedFlag));
                 }
 
                 if (isTrackedMediaKey && syntheticDecision.Suppress)
+                {
+                    return new IntPtr(1);
+                }
+
+                if (!isTrackedMediaKey && shortcutSuppressed)
                 {
                     return new IntPtr(1);
                 }
@@ -209,6 +278,14 @@ internal sealed class KeyboardHookDiagnostics : IDisposable
         string SuppressionReason,
         string ForegroundProcessName,
         ulong ExtraInfo,
-        bool IsApplicationGenerated);
+        bool IsApplicationGenerated,
+        string CaptureStateBefore,
+        string CaptureStateAfter,
+        string ModifierState,
+        string SuppressedKeys,
+        string? RecognizedShortcut,
+        long ShortcutRecognitionCount,
+        bool IsExtended,
+        bool IsInjectedFlag);
 
 }

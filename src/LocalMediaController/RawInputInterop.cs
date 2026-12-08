@@ -12,6 +12,9 @@ internal static class RawInputInterop
     internal const int WM_KEYUP = 0x0101;
     internal const int WM_SYSKEYDOWN = 0x0104;
     internal const int WM_SYSKEYUP = 0x0105;
+    internal const uint LLKHF_EXTENDED = 0x01;
+    internal const uint LLKHF_INJECTED = 0x10;
+    internal const uint LLKHF_UP = 0x80;
     internal const int WM_APPCOMMAND = 0x0319;
     internal const int WM_HOTKEY = 0x0312;
     internal const uint EVENT_OBJECT_LOCATIONCHANGE = 0x800B;
