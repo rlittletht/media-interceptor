@@ -46,6 +46,7 @@ public partial class MainWindow : Window
             new MediaActionDeduplicator(TimeSpan.FromMilliseconds(250)),
             ParseVolumeStepScalar());
         _overlayPresenter = new LocalMediaOverlayPresenter(Dispatcher, QueueDispatchDiagnostic);
+        _overlayPresenter.SetOverlayAnimationsEnabled(EnableOverlayAnimationsCheckBox.IsChecked != false);
         _dispatchWorker = new MediaActionDispatchWorker(
             _localActionDispatcher,
             BuildDispatchContext,
@@ -560,6 +561,18 @@ public partial class MainWindow : Window
         SetStatus(EnableLocalMediaActionsCheckBox.IsChecked == true
             ? "Local media actions enabled"
             : "Local media actions disabled");
+    }
+
+    private void OverlayAnimationsChanged(object sender, RoutedEventArgs e)
+    {
+        if (_initializingUi)
+        {
+            return;
+        }
+
+        var enabled = EnableOverlayAnimationsCheckBox.IsChecked != false;
+        _overlayPresenter.SetOverlayAnimationsEnabled(enabled);
+        SetStatus(enabled ? "Overlay animations enabled" : "Overlay animations disabled");
     }
 
     private void AutomaticHookManagementChanged(object sender, RoutedEventArgs e)

@@ -14,6 +14,7 @@ internal sealed class LocalMediaOverlayPresenter : IDisposable
     private readonly DispatcherTimer _hideTimer;
     private readonly Action<string>? _diagnostic;
     private readonly OverlayLifecycleController _lifecycleController = new();
+    private bool _overlayAnimationsEnabled = true;
     private LocalMediaOverlayWindow? _window;
 
     public LocalMediaOverlayPresenter(Dispatcher dispatcher, Action<string>? diagnostic = null)
@@ -62,7 +63,14 @@ internal sealed class LocalMediaOverlayPresenter : IDisposable
             window.Show();
         }
 
-        RawInputInterop.ThrowLastErrorIf(!RawInputInterop.ShowWindow(handle, RawInputInterop.SW_SHOWNOACTIVATE), "ShowWindow");
+        var showWindowResult = RawInputInterop.ShowWindow(handle, RawInputInterop.SW_SHOWNOACTIVATE);
+        var isVisibleAfterShow = RawInputInterop.IsWindowVisible(handle);
+        Log($"ShowWindow invoked | generation={presentation.Generation} | return={showWindowResult} | isVisibleAfter={isVisibleAfterShow}");
+        if (!OverlayNativeShowPolicy.ShouldContinueAfterShowWindow(showWindowResult, isVisibleAfterShow))
+        {
+            throw new InvalidOperationException("Overlay window did not become visible after ShowWindow.");
+        }
+
         RawInputInterop.ThrowLastErrorIf(!RawInputInterop.SetWindowPos(
             handle,
             RawInputInterop.HWND_TOPMOST,
@@ -72,7 +80,7 @@ internal sealed class LocalMediaOverlayPresenter : IDisposable
             0,
             RawInputInterop.SWP_NOMOVE | RawInputInterop.SWP_NOSIZE | RawInputInterop.SWP_NOACTIVATE | RawInputInterop.SWP_SHOWWINDOW), "SetWindowPos");
 
-        if (presentation.StartFadeIn)
+        if (presentation.StartFadeIn && _overlayAnimationsEnabled)
         {
             Log($"fade-in start | generation={presentation.Generation}");
             window.StartFadeIn(() =>
@@ -81,9 +89,22 @@ internal sealed class LocalMediaOverlayPresenter : IDisposable
                 Log($"fade-in completion | generation={presentation.Generation} | stale={completion.IsStale} | phase={completion.PhaseAfterCompletion}");
             });
         }
+        else if (presentation.StartFadeIn)
+        {
+            window.CancelOpacityAnimations();
+            window.Opacity = 1d;
+            var completion = _lifecycleController.OnFadeInCompleted(presentation.Generation);
+            Log($"fade-in completion | generation={presentation.Generation} | stale={completion.IsStale} | phase={completion.PhaseAfterCompletion} | reason=animationsDisabled");
+        }
 
         RestartDismissTimer(presentation.Generation, "presentation");
         Log($"presentation completed | generation={presentation.Generation} | isVisibleBefore={wasVisible} | isVisibleAfter={window.IsVisible}");
+    }
+
+    public void SetOverlayAnimationsEnabled(bool enabled)
+    {
+        _overlayAnimationsEnabled = enabled;
+        Log($"overlay animation option changed | enabled={enabled}");
     }
 
     private void PositionWindow(LocalMediaOverlayWindow window, nint targetWindowHandle)
@@ -191,7 +212,8 @@ internal sealed class LocalMediaOverlayPresenter : IDisposable
             return;
         }
 
-        var dismiss = _lifecycleController.OnDismissTimerTick(SystemParameters.ClientAreaAnimation);
+        var animationsEnabled = _overlayAnimationsEnabled && SystemParameters.ClientAreaAnimation;
+        var dismiss = _lifecycleController.OnDismissTimerTick(animationsEnabled);
         Log($"dismiss evaluation | generation={dismiss.Generation} | startFadeOut={dismiss.StartFadeOut} | hideImmediately={dismiss.HideImmediately}");
 
         if (dismiss.HideImmediately)

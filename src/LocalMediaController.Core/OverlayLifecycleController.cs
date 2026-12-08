@@ -8,6 +8,15 @@ public enum OverlayVisibilityPhase
     FadingOut
 }
 
+public static class OverlayNativeShowPolicy
+{
+    public static bool ShouldContinueAfterShowWindow(int showWindowReturnValue, bool isWindowVisibleAfterCall)
+    {
+        _ = showWindowReturnValue;
+        return isWindowVisibleAfterCall;
+    }
+}
+
 public readonly record struct OverlayPresentationDecision(
     long Generation,
     bool RestartDismissTimer,

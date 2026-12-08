@@ -28,6 +28,7 @@
             <CheckBox x:Name="RdpForegroundOnlyCheckBox" Content="RDP Foreground Only" IsChecked="True" Margin="0,0,16,0" Checked="SuppressionOptionsChanged" Unchecked="SuppressionOptionsChanged"/>
             <CheckBox x:Name="EnableAutomaticHookManagementCheckBox" Content="Enable Automatic Hook Management" IsChecked="True" Margin="0,0,16,0" Checked="AutomaticHookManagementChanged" Unchecked="AutomaticHookManagementChanged"/>
             <CheckBox x:Name="EnableLocalMediaActionsCheckBox" Content="Enable Local Media Actions" IsChecked="True" Margin="0,0,16,0" Checked="EnableLocalMediaActionsChanged" Unchecked="EnableLocalMediaActionsChanged"/>
+            <CheckBox x:Name="EnableOverlayAnimationsCheckBox" Content="Enable Overlay Animations" IsChecked="True" Margin="0,0,16,0" Checked="OverlayAnimationsChanged" Unchecked="OverlayAnimationsChanged"/>
             <Button Content="Reinstall Keyboard Hook" Width="165" Margin="0,0,8,0" Click="ReinstallKeyboardHook_Click"/>
             <TextBlock Text="Delay (s)" Margin="0,3,6,0"/>
             <TextBox x:Name="KeyboardHookReinstallDelaySecondsTextBox" Width="48" Margin="0,0,16,0" Text="5"/>

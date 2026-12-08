@@ -318,9 +318,12 @@ internal static class RawInputInterop
         int cy,
         uint uFlags);
 
-    [DllImport("user32.dll", SetLastError = true)]
+    [DllImport("user32.dll")]
+    internal static extern int ShowWindow(IntPtr hWnd, int nCmdShow);
+
+    [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
-    internal static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+    internal static extern bool IsWindowVisible(IntPtr hWnd);
 
     [DllImport("user32.dll")]
     internal static extern uint GetDpiForWindow(IntPtr hwnd);

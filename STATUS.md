@@ -150,15 +150,20 @@ Perform manual Phase 3 validation locally with suppression + action dispatch ena
 
 ## 2026-12-08 Local media OSD dismissal regression fix
 - Root cause identified:
-  - Overlay dismissal/timer/fade state depended on imperative branches in presenter/window instead of a single generation-aware lifecycle state.
-  - After hidden→show transitions, stale animation state/callback ordering could leave dismissal sequencing inconsistent for the new presentation.
-  - Timer control and fade callback validity were not centrally modeled, so stale completions could race with newer presentations.
+	- Primary root cause was incorrect Win32 `ShowWindow` return-value handling in overlay presentation.
+  - `ShowWindow` was treated as boolean success/failure, but a `0` return is valid and means the window was previously hidden.
+  - For hidden→visible presentations this triggered an exception path (`ShowWindow failed with Win32 error 0`) before fade/timer restart completed.
+  - Visible→visible updates were unaffected because `ShowWindow` commonly returned nonzero when already visible.
 - Remediation implemented:
+	- Corrected `ShowWindow` interop to `int` return and removed failure checks based on `0` return.
+  - Added explicit visibility verification via `IsWindowVisible` after `ShowWindow` invocation.
+  - Added testable `OverlayNativeShowPolicy` to codify Win32 return-value semantics.
   - Added `OverlayLifecycleController` in Core to own generation, visibility phase, timer activity, and fade completion staleness checks.
   - Refactored presenter to call a common timer-restart path for every presentation request (hidden, visible, fading-in, fading-out).
   - Added explicit cancellation of prior opacity animations on new presentation requests.
   - Added generation-guarded fade completion handling so stale callbacks cannot hide or modify newer presentations.
   - Ensured timeout path always leads to fade-out + `Window.Hide()` (or immediate hide when animations are disabled).
+	- Added `Enable Overlay Animations` checkbox (default enabled) to control overlay fade-in/fade-out behavior at runtime.
   - Preserved single-window reuse, non-activation, click-through and monitor positioning behavior.
 - Added lifecycle diagnostics:
   - presentation request with generation and visibility before/after,
@@ -174,6 +179,7 @@ Perform manual Phase 3 validation locally with suppression + action dispatch ena
   5. New presentation during fade-out.
   6. Repeated presentation requests extending dismissal timeout.
   7. Animations-disabled timeout behavior.
+  8. `ShowWindow` return semantics (`0` return continues when window becomes visible).
 
 ### Automated validation (Phase 4 update)
 - `dotnet build LocalMediaController.slnx` — passed.
