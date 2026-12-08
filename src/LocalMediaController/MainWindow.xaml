@@ -22,12 +22,12 @@
 
         <WrapPanel Grid.Row="1" Margin="0,0,0,8">
             <CheckBox x:Name="RawInputEnabledCheckBox" Content="Enable RawInput" IsChecked="True" Margin="0,0,16,0" Checked="RawInputEnabledChanged" Unchecked="RawInputEnabledChanged"/>
-            <CheckBox x:Name="KeyboardHookEnabledCheckBox" Content="Enable KeyboardHook" IsChecked="False" Margin="0,0,16,0" Checked="KeyboardHookEnabledChanged" Unchecked="KeyboardHookEnabledChanged"/>
+            <CheckBox x:Name="KeyboardHookEnabledCheckBox" Content="Enable KeyboardHook" IsChecked="True" Margin="0,0,16,0" Checked="KeyboardHookEnabledChanged" Unchecked="KeyboardHookEnabledChanged"/>
             <CheckBox x:Name="KeyboardHookAllKeysCheckBox" Content="KeyboardHook capture all keys (diagnostic)" IsChecked="False" Margin="0,0,16,0" Checked="KeyboardHookAllKeysChanged" Unchecked="KeyboardHookAllKeysChanged"/>
-            <CheckBox x:Name="SuppressMediaKeysCheckBox" Content="Suppress Media Keys" IsChecked="False" Margin="0,0,16,0" Checked="SuppressionOptionsChanged" Unchecked="SuppressionOptionsChanged"/>
+            <CheckBox x:Name="SuppressMediaKeysCheckBox" Content="Suppress Media Keys" IsChecked="True" Margin="0,0,16,0" Checked="SuppressionOptionsChanged" Unchecked="SuppressionOptionsChanged"/>
             <CheckBox x:Name="RdpForegroundOnlyCheckBox" Content="RDP Foreground Only" IsChecked="True" Margin="0,0,16,0" Checked="SuppressionOptionsChanged" Unchecked="SuppressionOptionsChanged"/>
-            <CheckBox x:Name="EnableAutomaticHookManagementCheckBox" Content="Enable Automatic Hook Management" IsChecked="False" Margin="0,0,16,0" Checked="AutomaticHookManagementChanged" Unchecked="AutomaticHookManagementChanged"/>
-            <CheckBox x:Name="EnableLocalMediaActionsCheckBox" Content="Enable Local Media Actions" IsChecked="False" Margin="0,0,16,0" Checked="EnableLocalMediaActionsChanged" Unchecked="EnableLocalMediaActionsChanged"/>
+            <CheckBox x:Name="EnableAutomaticHookManagementCheckBox" Content="Enable Automatic Hook Management" IsChecked="True" Margin="0,0,16,0" Checked="AutomaticHookManagementChanged" Unchecked="AutomaticHookManagementChanged"/>
+            <CheckBox x:Name="EnableLocalMediaActionsCheckBox" Content="Enable Local Media Actions" IsChecked="True" Margin="0,0,16,0" Checked="EnableLocalMediaActionsChanged" Unchecked="EnableLocalMediaActionsChanged"/>
             <Button Content="Reinstall Keyboard Hook" Width="165" Margin="0,0,8,0" Click="ReinstallKeyboardHook_Click"/>
             <TextBlock Text="Delay (s)" Margin="0,3,6,0"/>
             <TextBox x:Name="KeyboardHookReinstallDelaySecondsTextBox" Width="48" Margin="0,0,16,0" Text="5"/>
