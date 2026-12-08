@@ -12,7 +12,18 @@ internal static class RawInputInterop
     internal const int WM_KEYUP = 0x0101;
     internal const int WM_SYSKEYDOWN = 0x0104;
     internal const int WM_SYSKEYUP = 0x0105;
+    internal const int WM_APPCOMMAND = 0x0319;
+    internal const int WM_HOTKEY = 0x0312;
+    internal const uint GW_CHILD = 5;
+    internal const uint GW_HWNDNEXT = 2;
+    internal const uint GW_OWNER = 4;
+    internal static readonly IntPtr HWND_MESSAGE = new(-3);
+    internal const ushort VK_MEDIA_NEXT_TRACK = 0xB0;
+    internal const ushort VK_MEDIA_PREV_TRACK = 0xB1;
+    internal const ushort VK_MEDIA_STOP = 0xB2;
+    internal const ushort VK_MEDIA_PLAY_PAUSE = 0xB3;
     internal const int GWL_EXSTYLE = -20;
+    internal const int GWL_STYLE = -16;
     internal const int WS_EX_TRANSPARENT = 0x00000020;
     internal const int WS_EX_TOOLWINDOW = 0x00000080;
     internal const int WS_EX_NOACTIVATE = 0x08000000;
@@ -23,6 +34,9 @@ internal static class RawInputInterop
     internal const uint SWP_NOZORDER = 0x0004;
     internal const uint SWP_NOACTIVATE = 0x0010;
     internal const uint SWP_SHOWWINDOW = 0x0040;
+    internal const uint SMTO_ABORTIFHUNG = 0x0002;
+    internal const uint INPUT_KEYBOARD = 1;
+    internal const uint KEYEVENTF_KEYUP = 0x0002;
     internal const int SW_SHOWNOACTIVATE = 4;
     internal const int SW_HIDE = 0;
     internal static readonly IntPtr HWND_TOPMOST = new(-1);
@@ -89,6 +103,30 @@ internal static class RawInputInterop
         public nuint DwExtraInfo;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct Input
+    {
+        public uint Type;
+        public InputUnion Data;
+    }
+
+    [StructLayout(LayoutKind.Explicit)]
+    internal struct InputUnion
+    {
+        [FieldOffset(0)]
+        public KeybdInput Keyboard;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct KeybdInput
+    {
+        public ushort Vk;
+        public ushort Scan;
+        public uint Flags;
+        public uint Time;
+        public nuint DwExtraInfo;
+    }
+
     internal delegate IntPtr LowLevelKeyboardProc(int nCode, IntPtr wParam, IntPtr lParam);
 
     internal delegate void WinEventProc(
@@ -99,6 +137,8 @@ internal static class RawInputInterop
         int idChild,
         uint eventThread,
         uint eventTime);
+
+    internal delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
     [StructLayout(LayoutKind.Sequential)]
     internal struct RawInputDeviceList
@@ -324,6 +364,50 @@ internal static class RawInputInterop
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool IsWindowVisible(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool IsWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    internal static extern IntPtr GetShellWindow();
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool EnumWindows(EnumWindowsProc enumProc, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool EnumChildWindows(IntPtr hWndParent, EnumWindowsProc enumProc, IntPtr lParam);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    internal static extern IntPtr FindWindowEx(IntPtr parentHandle, IntPtr childAfter, string? className, string? windowTitle);
+
+    [DllImport("user32.dll")]
+    internal static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
+
+    [DllImport("user32.dll")]
+    internal static extern IntPtr GetParent(IntPtr hWnd);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    internal static extern int GetClassName(IntPtr hWnd, char[] className, int maxCount);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    internal static extern IntPtr SendMessageTimeout(
+        IntPtr hWnd,
+        uint msg,
+        IntPtr wParam,
+        IntPtr lParam,
+        uint fuFlags,
+        uint uTimeout,
+        out IntPtr lpdwResult);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    internal static extern uint SendInput(uint numberOfInputs, Input[] inputs, int sizeOfInputStructure);
 
     [DllImport("user32.dll")]
     internal static extern uint GetDpiForWindow(IntPtr hwnd);

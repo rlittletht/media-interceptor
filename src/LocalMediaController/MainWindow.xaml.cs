@@ -11,6 +11,24 @@ namespace LocalMediaController;
 
 public partial class MainWindow : Window
 {
+    private sealed record AppWindowCandidate(
+        IntPtr Handle,
+        string Title,
+        string ProcessName,
+        int ProcessId,
+        uint ThreadId,
+        string ClassName,
+        bool IsVisible,
+        IntPtr ParentHandle,
+        IntPtr OwnerHandle,
+        IntPtr FirstChildHandle,
+        uint WindowStyle,
+        uint WindowExStyle)
+    {
+        public string DisplayText =>
+            $"{Title} | proc={ProcessName}({ProcessId}) tid={ThreadId} | hwnd=0x{Handle.ToInt64():X} | class={ClassName} | parent=0x{ParentHandle.ToInt64():X} | owner=0x{OwnerHandle.ToInt64():X} | child=0x{FirstChildHandle.ToInt64():X} | style=0x{WindowStyle:X8} ex=0x{WindowExStyle:X8} | visible={IsVisible}";
+    }
+
     private readonly BoundedLog _boundedLog = new(500);
     private readonly Queue<string> _pendingEntries = new();
     private readonly DispatcherTimer _batchTimer;
@@ -32,6 +50,16 @@ public partial class MainWindow : Window
     private bool _initializingUi;
     private volatile bool _localActionsEnabledSnapshot;
     private volatile bool _suppressionEnabledSnapshot;
+    private readonly List<AppWindowCandidate> _applicationWindowCandidates = new();
+    private readonly Dictionary<ushort, DateTimeOffset> _syntheticMediaKeyWindow = new();
+    private SyntheticMediaEventHandlingMode _syntheticHandlingMode = SyntheticMediaEventHandlingMode.ApplyNormalSuppressionPolicy;
+    private readonly SyntheticMediaMarker _syntheticMediaMarker = SyntheticMediaDiagnostics.CreateMarker(Environment.ProcessId);
+    private static readonly HashSet<string> ExcludedWindowProcesses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "msrdc",
+        "mstsc"
+    };
+    private static readonly TimeSpan SyntheticMediaCorrelationWindow = TimeSpan.FromSeconds(2);
 
     public MainWindow()
     {
@@ -49,6 +77,9 @@ public partial class MainWindow : Window
             ParseVolumeStepScalar());
         _overlayPresenter = new LocalMediaOverlayPresenter(Dispatcher, QueueDispatchDiagnostic);
         _overlayPresenter.SetOverlayAnimationsEnabled(EnableOverlayAnimationsCheckBox.IsChecked != false);
+        _syntheticHandlingMode = GetSyntheticHandlingModeFromUi();
+        _keyboardHookDiagnostics.SyntheticMediaEventHandlingMode = _syntheticHandlingMode;
+        _keyboardHookDiagnostics.SyntheticMarkerProcessId = Environment.ProcessId;
         _dispatchWorker = new MediaActionDispatchWorker(
             _localActionDispatcher,
             BuildDispatchContext,
@@ -67,6 +98,8 @@ public partial class MainWindow : Window
         _ = RefreshVolumeStateAsync();
         _localMediaSessionDiagnostics.SessionsChanged += LocalMediaSessionDiagnostics_SessionsChanged;
         _ = RefreshLocalMediaSessionsAsync("Startup");
+        RefreshApplicationWindows();
+        UpdateHotKeyPreview();
         _initializingUi = false;
     }
 
@@ -262,6 +295,39 @@ public partial class MainWindow : Window
 
     private void HandleRawInputMediaActionRequest(MediaActionRequest request)
     {
+        if (request.Source == MediaCommandSource.RawInput && request.Action is MediaAction.Next or MediaAction.Previous or MediaAction.PlayPause or MediaAction.Stop)
+        {
+            var mappedVirtualKey = request.Action switch
+            {
+                MediaAction.Next => RawInputInterop.VK_MEDIA_NEXT_TRACK,
+                MediaAction.Previous => RawInputInterop.VK_MEDIA_PREV_TRACK,
+                MediaAction.PlayPause => RawInputInterop.VK_MEDIA_PLAY_PAUSE,
+                MediaAction.Stop => RawInputInterop.VK_MEDIA_STOP,
+                _ => (ushort)0
+            };
+
+            if (mappedVirtualKey != 0)
+            {
+                lock (_syntheticMediaKeyWindow)
+                {
+                    if (_syntheticMediaKeyWindow.TryGetValue(mappedVirtualKey, out var syntheticTimestamp))
+                    {
+                        var age = DateTimeOffset.UtcNow - syntheticTimestamp;
+                        if (age >= TimeSpan.Zero && age <= SyntheticMediaCorrelationWindow)
+                        {
+                            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | LocalActionDispatch | stage=CandidateSkipped | action={request.Action} | reason=SyntheticCorrelation | vk=0x{mappedVirtualKey:X2} | ageMs={age.TotalMilliseconds:F3}");
+                            return;
+                        }
+
+                        if (age > SyntheticMediaCorrelationWindow)
+                        {
+                            _syntheticMediaKeyWindow.Remove(mappedVirtualKey);
+                        }
+                    }
+                }
+            }
+        }
+
         QueueDispatchDiagnostic(
             $"{DateTimeOffset.Now:O} | LocalActionDispatch | stage=CandidateMapped | action={request.Action} | release={request.IsRelease} | source={request.Source} | signature={request.Signature}");
 
@@ -389,10 +455,13 @@ public partial class MainWindow : Window
         var decision = diagnostic.IsTrackedMediaKey
             ? $"Decision={suppression}; Reason={reason}; HookForeground={diagnostic.ForegroundProcessName ?? "(unknown)"}"
             : "Decision=Passed; Reason=NotMediaVirtualKey";
+        var syntheticInfo = diagnostic.IsApplicationGenerated
+            ? "Synthetic=AppGenerated"
+            : "Synthetic=ExternalOrPhysical";
         var foreground = GetForegroundWindowSummary();
         var line =
             $"{diagnostic.Timestamp:O} | KeyboardHook | Foreground={foreground} | VK=0x{diagnostic.VirtualKey:X2} " +
-            $"| Scan=0x{diagnostic.ScanCode:X2} | Flags=0x{diagnostic.Flags:X8} | Tick={diagnostic.TickTimestamp} | {classification} | {decision} | {diagnostic.State}";
+            $"| Scan=0x{diagnostic.ScanCode:X2} | Flags=0x{diagnostic.Flags:X8} | Extra=0x{diagnostic.ExtraInfo:X} | Tick={diagnostic.TickTimestamp} | {classification} | {syntheticInfo} | {decision} | {diagnostic.State}";
         QueueDiagnostic(line);
     }
 
@@ -577,6 +646,28 @@ public partial class MainWindow : Window
         var enabled = EnableOverlayAnimationsCheckBox.IsChecked != false;
         _overlayPresenter.SetOverlayAnimationsEnabled(enabled);
         SetStatus(enabled ? "Overlay animations enabled" : "Overlay animations disabled");
+    }
+
+    private void SyntheticMediaHandlingModeChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
+    {
+        if (_initializingUi)
+        {
+            return;
+        }
+
+        _syntheticHandlingMode = GetSyntheticHandlingModeFromUi();
+        _keyboardHookDiagnostics.SyntheticMediaEventHandlingMode = _syntheticHandlingMode;
+        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AppCommandDiagnostics | SyntheticHandlingModeChanged | mode={_syntheticHandlingMode}");
+    }
+
+    private SyntheticMediaEventHandlingMode GetSyntheticHandlingModeFromUi()
+    {
+        return SyntheticMediaHandlingModeComboBox.SelectedIndex switch
+        {
+            1 => SyntheticMediaEventHandlingMode.AlwaysPassThrough,
+            2 => SyntheticMediaEventHandlingMode.AlwaysSuppress,
+            _ => SyntheticMediaEventHandlingMode.ApplyNormalSuppressionPolicy
+        };
     }
 
     private void AutomaticHookManagementChanged(object sender, RoutedEventArgs e)
@@ -955,6 +1046,851 @@ public partial class MainWindow : Window
     {
         QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | LocalMediaSessions | Notification | type={e.Reason}");
         await RefreshLocalMediaSessionsAsync(e.Reason);
+    }
+
+    private void RefreshApplicationWindows_Click(object sender, RoutedEventArgs e)
+    {
+        RefreshApplicationWindows();
+    }
+
+    private void ApplicationWindowFilterTextBox_TextChanged(object sender, System.Windows.Controls.TextChangedEventArgs e)
+    {
+        ApplyApplicationWindowFilter();
+    }
+
+    private void WindowDiscoveryOptionChanged(object sender, RoutedEventArgs e)
+    {
+        if (_initializingUi)
+        {
+            return;
+        }
+
+        RefreshApplicationWindows();
+    }
+
+    private void ApplicationWindowFilterTextBox_TextChangedWithRefresh(object sender, System.Windows.Controls.TextChangedEventArgs e)
+    {
+        ApplyApplicationWindowFilter();
+
+        if (_initializingUi)
+        {
+            return;
+        }
+
+        if (sender == ApplicationWindowProcessFilterTextBox || sender == ApplicationWindowPidFilterTextBox)
+        {
+            RefreshApplicationWindows();
+        }
+    }
+
+    private void HotKeyFieldsChanged(object sender, EventArgs e)
+    {
+        if (_initializingUi)
+        {
+            return;
+        }
+
+        UpdateHotKeyPreview();
+    }
+
+    private void FindPandoraWindow_Click(object sender, RoutedEventArgs e)
+    {
+        FindPandoraWindow();
+    }
+
+    private void RefreshApplicationWindows()
+    {
+        try
+        {
+            var beforeForeground = GetForegroundWindowSummary();
+            var ownProcessId = Environment.ProcessId;
+            var candidates = new List<AppWindowCandidate>();
+            var includeHidden = IncludeHiddenWindowsCheckBox.IsChecked == true;
+            var includeChild = IncludeChildWindowsCheckBox.IsChecked == true;
+            var includeMessageOnly = IncludeMessageOnlyWindowsCheckBox.IsChecked == true;
+            var processFilter = ApplicationWindowProcessFilterTextBox.Text.Trim();
+            var pidFilter = ApplicationWindowPidFilterTextBox.Text.Trim();
+
+            void TryAddWindowCandidate(IntPtr hWnd)
+            {
+                try
+                {
+                    var title = ReadWindowTitle(hWnd);
+
+                    var isVisible = RawInputInterop.IsWindowVisible(hWnd);
+                    if (!includeHidden && !isVisible)
+                    {
+                        return;
+                    }
+
+                    if (string.IsNullOrWhiteSpace(title) && !includeMessageOnly)
+                    {
+                        return;
+                    }
+
+                    var threadId = RawInputInterop.GetWindowThreadProcessId(hWnd, out var processIdValue);
+                    var processId = (int)processIdValue;
+                    if (processId <= 0 || processId == ownProcessId)
+                    {
+                        return;
+                    }
+
+                    var processName = ResolveProcessName(processId);
+
+                    if (ExcludedWindowProcesses.Contains(processName))
+                    {
+                        return;
+                    }
+
+                    var classBuffer = new char[256];
+                    var classLength = RawInputInterop.GetClassName(hWnd, classBuffer, classBuffer.Length);
+                    var className = classLength > 0
+                        ? new string(classBuffer, 0, classLength)
+                        : "(unknown)";
+
+                    var parent = RawInputInterop.GetParent(hWnd);
+                    var owner = RawInputInterop.GetWindow(hWnd, RawInputInterop.GW_OWNER);
+                    var firstChild = RawInputInterop.GetWindow(hWnd, RawInputInterop.GW_CHILD);
+                    var windowStyle = ReadWindowLongStyleBits(hWnd, RawInputInterop.GWL_STYLE);
+                    var windowExStyle = ReadWindowLongStyleBits(hWnd, RawInputInterop.GWL_EXSTYLE);
+
+                    if (!string.IsNullOrWhiteSpace(processFilter) &&
+                        !processName.Contains(processFilter, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return;
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(pidFilter) &&
+                        !processId.ToString().Contains(pidFilter, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return;
+                    }
+
+                    candidates.Add(new AppWindowCandidate(
+                        hWnd,
+                        title,
+                        processName,
+                        processId,
+                        threadId,
+                        className,
+                        isVisible,
+                        parent,
+                        owner,
+                        firstChild,
+                        windowStyle,
+                        windowExStyle));
+                }
+                catch
+                {
+                }
+            }
+
+            RawInputInterop.EnumWindows((hWnd, _) =>
+            {
+                TryAddWindowCandidate(hWnd);
+
+                if (includeChild)
+                {
+                    RawInputInterop.EnumChildWindows(hWnd, (child, _) =>
+                    {
+                        TryAddWindowCandidate(child);
+                        return true;
+                    }, IntPtr.Zero);
+                }
+
+                return true;
+            }, IntPtr.Zero);
+
+            if (includeMessageOnly)
+            {
+                var messageWindow = RawInputInterop.FindWindowEx(RawInputInterop.HWND_MESSAGE, IntPtr.Zero, null, null);
+                while (messageWindow != IntPtr.Zero)
+                {
+                    TryAddWindowCandidate(messageWindow);
+                    messageWindow = RawInputInterop.FindWindowEx(RawInputInterop.HWND_MESSAGE, messageWindow, null, null);
+                }
+            }
+
+            _applicationWindowCandidates.Clear();
+            _applicationWindowCandidates.AddRange(candidates.OrderBy(candidate => candidate.ProcessName).ThenBy(candidate => candidate.Title));
+
+            ApplyApplicationWindowFilter();
+            UpdateHotKeyPreview();
+
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AppCommandDiagnostics | WindowEnumeration | count={_applicationWindowCandidates.Count} | includeHidden={includeHidden} | includeChild={includeChild} | includeMessageOnly={includeMessageOnly} | foregroundBefore={beforeForeground}");
+        }
+        catch (Exception exception)
+        {
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AppCommandDiagnostics | WindowEnumerationFailed | error={exception.Message}");
+            SetStatus($"Application window refresh failed: {exception.Message}");
+        }
+    }
+
+    private void ApplyApplicationWindowFilter()
+    {
+        var filter = ApplicationWindowFilterTextBox.Text.Trim();
+        var processFilter = ApplicationWindowProcessFilterTextBox.Text.Trim();
+        var pidFilter = ApplicationWindowPidFilterTextBox.Text.Trim();
+        IEnumerable<AppWindowCandidate> filtered = _applicationWindowCandidates;
+        if (!string.IsNullOrWhiteSpace(filter))
+        {
+            filtered = filtered.Where(candidate =>
+                candidate.Title.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
+                candidate.ProcessName.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
+                candidate.ClassName.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
+                $"0x{candidate.Handle.ToInt64():X}".Contains(filter, StringComparison.OrdinalIgnoreCase) ||
+                candidate.ProcessId.ToString().Contains(filter, StringComparison.OrdinalIgnoreCase));
+        }
+
+        if (!string.IsNullOrWhiteSpace(processFilter))
+        {
+            filtered = filtered.Where(candidate =>
+                candidate.ProcessName.Contains(processFilter, StringComparison.OrdinalIgnoreCase));
+        }
+
+        if (!string.IsNullOrWhiteSpace(pidFilter))
+        {
+            filtered = filtered.Where(candidate =>
+                candidate.ProcessId.ToString().Contains(pidFilter, StringComparison.OrdinalIgnoreCase));
+        }
+
+        var filteredList = filtered.ToList();
+        ApplicationMediaWindowsList.ItemsSource = null;
+        ApplicationMediaWindowsList.ItemsSource = filteredList;
+        if (filteredList.Count > 0)
+        {
+            ApplicationMediaWindowsList.SelectedIndex = 0;
+        }
+        else
+        {
+        }
+
+        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AppCommandDiagnostics | WindowFilterApplied | filter='{filter}' | processFilter='{processFilter}' | pidFilter='{pidFilter}' | visibleCount={filteredList.Count} | totalCount={_applicationWindowCandidates.Count}");
+    }
+
+    private void UpdateHotKeyPreview()
+    {
+        if (HotKeyIdTextBox is null ||
+            HotKeyModifiersTextBox is null ||
+            HotKeyVirtualKeyComboBox is null ||
+            HotKeyWParamValueText is null ||
+            HotKeyLParamValueText is null)
+        {
+            return;
+        }
+
+        if (!int.TryParse(HotKeyIdTextBox.Text.Trim(), out var id))
+        {
+            HotKeyWParamValueText.Text = "(invalid)";
+            HotKeyLParamValueText.Text = "(invalid)";
+            return;
+        }
+
+        if (!ushort.TryParse(HotKeyModifiersTextBox.Text.Trim(), out var modifiers))
+        {
+            HotKeyWParamValueText.Text = "(invalid)";
+            HotKeyLParamValueText.Text = "(invalid)";
+            return;
+        }
+
+        var vk = GetSelectedHotKeyVirtualKey();
+        var wParam = AppCommandDiagnostics.EncodeHotKeyWParam(id);
+        var lParam = AppCommandDiagnostics.EncodeHotKeyLParam(modifiers, vk);
+        HotKeyWParamValueText.Text = $"0x{wParam.ToInt64():X}";
+        HotKeyLParamValueText.Text = $"0x{lParam.ToInt64():X}";
+    }
+
+    private ushort GetSelectedHotKeyVirtualKey()
+    {
+        if (HotKeyVirtualKeyComboBox.SelectedItem is System.Windows.Controls.ComboBoxItem item &&
+            item.Tag is string valueText &&
+            ushort.TryParse(valueText, out var value))
+        {
+            return value;
+        }
+
+        return RawInputInterop.VK_MEDIA_PLAY_PAUSE;
+    }
+
+    private void ApplicationMediaWindowsList_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
+    {
+        if (ApplicationMediaWindowsList.SelectedItem is AppWindowCandidate candidate)
+        {
+            HotKeyTargetHwndTextBox.Text = $"0x{candidate.Handle.ToInt64():X}";
+        }
+    }
+
+    private void FindPandoraWindow()
+    {
+        var pandoraWindows = EnumeratePandoraWindows();
+        var evaluated = pandoraWindows
+            .Select(candidate =>
+            {
+                var matchInput = new PandoraWindowMatchInput(
+                    candidate.ProcessName,
+                    candidate.ClassName,
+                    candidate.Title,
+                    candidate.OwnerHandle != IntPtr.Zero,
+                    candidate.FirstChildHandle != IntPtr.Zero,
+                    candidate.WindowStyle,
+                    candidate.WindowExStyle);
+                var result = AppCommandDiagnostics.EvaluatePandoraHotKeyWindowCandidate(matchInput);
+                return (candidate, result);
+            })
+            .ToList();
+        var matches = evaluated
+            .Where(entry => entry.result.IsMatch)
+            .Select(entry => entry.candidate)
+            .ToList();
+
+        foreach (var entry in evaluated)
+        {
+            QueueDispatchDiagnostic(
+                $"{DateTimeOffset.Now:O} | AppCommandDiagnostics | PandoraDiscoveryEvaluation | reason={entry.result.Reason} | {FormatWindowCandidateDiagnostic(entry.candidate)}");
+        }
+
+        QueueDispatchDiagnostic(
+            $"{DateTimeOffset.Now:O} | AppCommandDiagnostics | PandoraDiscoverySummary | discovered={pandoraWindows.Count} | matched={matches.Count}");
+
+        if (matches.Count == 1)
+        {
+            var candidate = matches[0];
+            HotKeyTargetHwndTextBox.Text = $"0x{candidate.Handle.ToInt64():X}";
+            ApplicationMediaWindowsList.ItemsSource = null;
+            ApplicationMediaWindowsList.ItemsSource = matches;
+            ApplicationMediaWindowsList.SelectedItem = candidate;
+            QueueDispatchDiagnostic(
+                $"{DateTimeOffset.Now:O} | AppCommandDiagnostics | PandoraDiscoveryAutoSelected | hwnd=0x{candidate.Handle.ToInt64():X} | process={candidate.ProcessName}({candidate.ProcessId}) | tid={candidate.ThreadId} | class={candidate.ClassName}");
+            SetStatus($"Pandora receiver found: 0x{candidate.Handle.ToInt64():X}");
+            return;
+        }
+
+        if (matches.Count > 1)
+        {
+            ApplicationMediaWindowsList.ItemsSource = null;
+            ApplicationMediaWindowsList.ItemsSource = matches;
+            ApplicationMediaWindowsList.SelectedItem = null;
+
+            foreach (var candidate in matches)
+            {
+                QueueDispatchDiagnostic(
+                    $"{DateTimeOffset.Now:O} | AppCommandDiagnostics | PandoraDiscoveryCandidate | {FormatWindowCandidateDiagnostic(candidate)}");
+            }
+
+            SetStatus($"Multiple Pandora candidates found ({matches.Count}). Select one manually.");
+            return;
+        }
+
+        ApplicationMediaWindowsList.ItemsSource = null;
+        ApplicationMediaWindowsList.ItemsSource = pandoraWindows;
+        ApplicationMediaWindowsList.SelectedItem = null;
+
+        if (pandoraWindows.Count == 0)
+        {
+            QueueDispatchDiagnostic(
+                $"{DateTimeOffset.Now:O} | AppCommandDiagnostics | PandoraDiscoveryNoProcessWindows");
+            SetStatus("No Pandora windows were discovered.");
+            return;
+        }
+
+        foreach (var candidate in pandoraWindows)
+        {
+            QueueDispatchDiagnostic(
+                $"{DateTimeOffset.Now:O} | AppCommandDiagnostics | PandoraDiscoveryNoMatchWindow | {FormatWindowCandidateDiagnostic(candidate)}");
+        }
+
+        SetStatus("Pandora windows discovered, but no WM_HOTKEY receiver match met the criteria.");
+    }
+
+    private List<AppWindowCandidate> EnumeratePandoraWindows()
+    {
+        var candidates = new List<AppWindowCandidate>();
+        var visited = new HashSet<IntPtr>();
+
+        void TryAddPandoraWindow(IntPtr hWnd)
+        {
+            if (hWnd == IntPtr.Zero || !visited.Add(hWnd))
+            {
+                return;
+            }
+
+            try
+            {
+                var threadId = RawInputInterop.GetWindowThreadProcessId(hWnd, out var processIdValue);
+                var processId = (int)processIdValue;
+                var processName = ResolveProcessName(processId);
+                if (!string.Equals(processName, "Pandora", StringComparison.OrdinalIgnoreCase))
+                {
+                    return;
+                }
+
+                var title = ReadWindowTitle(hWnd);
+                var className = ReadWindowClassName(hWnd);
+                var parent = RawInputInterop.GetParent(hWnd);
+                var owner = RawInputInterop.GetWindow(hWnd, RawInputInterop.GW_OWNER);
+                var firstChild = RawInputInterop.GetWindow(hWnd, RawInputInterop.GW_CHILD);
+                var style = RawInputInterop.GetWindowLongPtr(hWnd, RawInputInterop.GWL_STYLE);
+                var exStyle = RawInputInterop.GetWindowLongPtr(hWnd, RawInputInterop.GWL_EXSTYLE);
+                var isVisible = RawInputInterop.IsWindowVisible(hWnd);
+
+                candidates.Add(new AppWindowCandidate(
+                    hWnd,
+                    title,
+                    processName,
+                    processId,
+                    threadId,
+                    className,
+                    isVisible,
+                    parent,
+                    owner,
+                    firstChild,
+                    ReadWindowLongStyleBits(style),
+                    ReadWindowLongStyleBits(exStyle)));
+            }
+            catch
+            {
+            }
+        }
+
+        RawInputInterop.EnumWindows((hWnd, _) =>
+        {
+            TryAddPandoraWindow(hWnd);
+            RawInputInterop.EnumChildWindows(hWnd, (child, _) =>
+            {
+                TryAddPandoraWindow(child);
+                return true;
+            }, IntPtr.Zero);
+            return true;
+        }, IntPtr.Zero);
+
+        var messageWindow = RawInputInterop.FindWindowEx(RawInputInterop.HWND_MESSAGE, IntPtr.Zero, null, null);
+        while (messageWindow != IntPtr.Zero)
+        {
+            TryAddPandoraWindow(messageWindow);
+            messageWindow = RawInputInterop.FindWindowEx(RawInputInterop.HWND_MESSAGE, messageWindow, null, null);
+        }
+
+        return candidates
+            .OrderBy(candidate => candidate.ProcessId)
+            .ThenBy(candidate => candidate.Handle.ToInt64())
+            .ToList();
+    }
+
+    private static string FormatWindowCandidateDiagnostic(AppWindowCandidate candidate)
+    {
+        return $"hwnd=0x{candidate.Handle.ToInt64():X} | process={candidate.ProcessName}({candidate.ProcessId}) | tid={candidate.ThreadId} | class={candidate.ClassName} | caption='{candidate.Title}' | parent=0x{candidate.ParentHandle.ToInt64():X} | owner=0x{candidate.OwnerHandle.ToInt64():X} | child=0x{candidate.FirstChildHandle.ToInt64():X} | style=0x{candidate.WindowStyle:X8} | exStyle=0x{candidate.WindowExStyle:X8} | visible={candidate.IsVisible}";
+    }
+
+    private static uint ReadWindowLongStyleBits(IntPtr hwnd, int index)
+    {
+        return ReadWindowLongStyleBits(RawInputInterop.GetWindowLongPtr(hwnd, index));
+    }
+
+    private static uint ReadWindowLongStyleBits(nint value)
+    {
+        return unchecked((uint)value.ToInt64());
+    }
+
+    private async void AppCommandPlayPause_Click(object sender, RoutedEventArgs e)
+    {
+        await ScheduleExperimentalCommandAsync(AppMediaCommand.PlayPause, "PlayPause");
+    }
+
+    private async void AppCommandPlay_Click(object sender, RoutedEventArgs e)
+    {
+        await ScheduleExperimentalCommandAsync(AppMediaCommand.Play, "Play");
+    }
+
+    private async void AppCommandPause_Click(object sender, RoutedEventArgs e)
+    {
+        await ScheduleExperimentalCommandAsync(AppMediaCommand.Pause, "Pause");
+    }
+
+    private async void AppCommandNext_Click(object sender, RoutedEventArgs e)
+    {
+        await ScheduleExperimentalCommandAsync(AppMediaCommand.NextTrack, "NextTrack");
+    }
+
+    private async void AppCommandPrevious_Click(object sender, RoutedEventArgs e)
+    {
+        await ScheduleExperimentalCommandAsync(AppMediaCommand.PreviousTrack, "PreviousTrack");
+    }
+
+    private async void AppCommandStop_Click(object sender, RoutedEventArgs e)
+    {
+        await ScheduleExperimentalCommandAsync(AppMediaCommand.Stop, "Stop");
+    }
+
+    private async Task ScheduleExperimentalCommandAsync(AppMediaCommand command, string commandName)
+    {
+        if (!int.TryParse(AppCommandDelaySecondsTextBox.Text.Trim(), out var delaySeconds) || delaySeconds < 0)
+        {
+            SetStatus("App command delay must be a non-negative integer number of seconds.");
+            return;
+        }
+
+        var targetMode = GetAppCommandTargetMode();
+        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AppCommandDiagnostics | Scheduled | mechanism={targetMode} | action={commandName} | delaySeconds={delaySeconds}");
+
+        if (delaySeconds > 0)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(delaySeconds));
+        }
+
+        await SendExperimentalCommandCoreAsync(command, commandName, targetMode);
+    }
+
+    private string GetAppCommandTargetMode()
+    {
+        return AppCommandTargetModeComboBox.SelectedIndex switch
+        {
+            1 => "ShellWindow",
+            2 => "SendInputSynthetic",
+            _ => "SelectedWindow"
+        };
+    }
+
+    private async void PostHotKeyMessage_Click(object sender, RoutedEventArgs e)
+    {
+        if (!int.TryParse(AppCommandDelaySecondsTextBox.Text.Trim(), out var delaySeconds) || delaySeconds < 0)
+        {
+            SetStatus("App command delay must be a non-negative integer number of seconds.");
+            return;
+        }
+
+        if (delaySeconds > 0)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(delaySeconds));
+        }
+
+        await PostHotKeyMessageCoreAsync();
+    }
+
+    private async Task PostHotKeyMessageCoreAsync()
+    {
+        if (!TryParseHotKeyHwnd(out var targetHwnd))
+        {
+            SetStatus("Invalid WM_HOTKEY target HWND. Use hex (for example 0x71994).");
+            return;
+        }
+
+        if (!int.TryParse(HotKeyIdTextBox.Text.Trim(), out var hotKeyId))
+        {
+            SetStatus("Invalid WM_HOTKEY registration ID.");
+            return;
+        }
+
+        if (!ushort.TryParse(HotKeyModifiersTextBox.Text.Trim(), out var modifiers))
+        {
+            SetStatus("Invalid WM_HOTKEY modifier flags.");
+            return;
+        }
+
+        var vk = GetSelectedHotKeyVirtualKey();
+        var wParam = AppCommandDiagnostics.EncodeHotKeyWParam(hotKeyId);
+        var lParam = AppCommandDiagnostics.EncodeHotKeyLParam(modifiers, vk);
+        UpdateHotKeyPreview();
+
+        var foregroundBefore = GetForegroundWindowSummary();
+        var isWindow = RawInputInterop.IsWindow(targetHwnd);
+        if (!isWindow)
+        {
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AppCommandDiagnostics | HotKeyPostSkipped | reason=InvalidWindow | targetHwnd=0x{targetHwnd.ToInt64():X}");
+            SetStatus("WM_HOTKEY target HWND is not a valid window.");
+            return;
+        }
+
+        var processName = ResolveProcessNameForWindow(targetHwnd, out var processId);
+        var className = ReadWindowClassName(targetHwnd);
+        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AppCommandDiagnostics | HotKeyPostStart | targetHwnd=0x{targetHwnd.ToInt64():X} | process={processName}({processId}) | class={className} | wParam=0x{wParam.ToInt64():X} | lParam=0x{lParam.ToInt64():X} | foregroundBefore={foregroundBefore}");
+
+        var result = await Task.Run(() =>
+        {
+            var posted = RawInputInterop.PostMessage(targetHwnd, (uint)RawInputInterop.WM_HOTKEY, wParam, lParam);
+            var error = posted ? 0 : Marshal.GetLastPInvokeError();
+            return (posted, error);
+        });
+
+        var foregroundAfter = GetForegroundWindowSummary();
+        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AppCommandDiagnostics | HotKeyPostResult | targetHwnd=0x{targetHwnd.ToInt64():X} | process={processName}({processId}) | class={className} | wParam=0x{wParam.ToInt64():X} | lParam=0x{lParam.ToInt64():X} | postResult={result.posted} | nativeError={result.error} | foregroundAfter={foregroundAfter}");
+
+        SetStatus(result.posted
+            ? "WM_HOTKEY message posted (delivery does not confirm playback handling)."
+            : $"WM_HOTKEY post failed (Win32 {result.error}).");
+    }
+
+    private bool TryParseHotKeyHwnd(out IntPtr hwnd)
+    {
+        bool isHex = false;
+        
+        hwnd = IntPtr.Zero;
+        var text = HotKeyTargetHwndTextBox.Text.Trim();
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return false;
+        }
+
+        if (text.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+        {
+            text = text[2..];
+            isHex = true;
+        }
+
+        if (!isHex && long.TryParse(text, out var decimalValue) && decimalValue > 0)
+        {
+            hwnd = new IntPtr(decimalValue);
+            return true;
+        }
+
+        if (!long.TryParse(text, System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out var value))
+        {
+            return false;
+        }
+
+        hwnd = new IntPtr(value);
+        return hwnd != IntPtr.Zero;
+    }
+
+    private static string ResolveProcessNameForWindow(IntPtr window, out int processId)
+    {
+        RawInputInterop.GetWindowThreadProcessId(window, out var pidValue);
+        processId = (int)pidValue;
+        return ResolveProcessName(processId);
+    }
+
+    private async Task SendExperimentalCommandCoreAsync(AppMediaCommand command, string commandName, string mechanism)
+    {
+        if (string.Equals(mechanism, "SendInputSynthetic", StringComparison.Ordinal))
+        {
+            await SendSyntheticMediaKeyAsync(command, commandName);
+            return;
+        }
+
+        var target = ResolveAppCommandTarget(mechanism);
+        if (target is null)
+        {
+            return;
+        }
+
+        await SendWindowAppCommandAsync(command, commandName, mechanism, target.Value);
+    }
+
+    private (IntPtr Handle, string ProcessName, int ProcessId, string ClassName)? ResolveAppCommandTarget(string mechanism)
+    {
+        if (string.Equals(mechanism, "ShellWindow", StringComparison.Ordinal))
+        {
+            var shellWindow = RawInputInterop.GetShellWindow();
+            if (shellWindow == IntPtr.Zero)
+            {
+                SetStatus("Unable to resolve shell window.");
+                return null;
+            }
+
+            var shellClass = ReadWindowClassName(shellWindow);
+            var shellProcessName = ResolveProcessNameForWindow(shellWindow, out var shellPid);
+            return (shellWindow, shellProcessName, shellPid, shellClass);
+        }
+
+        if (ApplicationMediaWindowsList.SelectedItem is not AppWindowCandidate candidate)
+        {
+            SetStatus("Select a target application window first.");
+            return null;
+        }
+
+        return (candidate.Handle, candidate.ProcessName, candidate.ProcessId, candidate.ClassName);
+    }
+
+    private async Task SendWindowAppCommandAsync(AppMediaCommand command, string commandName, string mechanism, (IntPtr Handle, string ProcessName, int ProcessId, string ClassName) target)
+    {
+        var foregroundBefore = GetForegroundWindowSummary();
+        var lParam = AppCommandDiagnostics.EncodeAppCommandLParam(command);
+        var timeoutMs = 300u;
+        var startTimestamp = Stopwatch.GetTimestamp();
+
+        QueueDispatchDiagnostic(
+            $"{DateTimeOffset.Now:O} | AppCommandDiagnostics | DispatchStart | mechanism={mechanism} | targetHwnd=0x{target.Handle.ToInt64():X} | process={target.ProcessName}({target.ProcessId}) | class={target.ClassName} | command={commandName}({(int)command}) | lParam=0x{lParam.ToInt64():X8} | foregroundBefore={foregroundBefore}");
+
+        var result = await Task.Run(() =>
+        {
+            var timeoutResult = RawInputInterop.SendMessageTimeout(
+                target.Handle,
+                RawInputInterop.WM_APPCOMMAND,
+                target.Handle,
+                lParam,
+                RawInputInterop.SMTO_ABORTIFHUNG,
+                timeoutMs,
+                out var messageResult);
+
+            var elapsed = Stopwatch.GetElapsedTime(startTimestamp);
+            var returned = timeoutResult != IntPtr.Zero;
+            var nativeError = returned ? 0 : Marshal.GetLastPInvokeError();
+            var interpreted = AppCommandDiagnostics.InterpretSendResult(returned, nativeError, unchecked((nuint)messageResult.ToInt64()));
+            return (interpreted, elapsed, messageResult);
+        });
+
+        var foregroundAfter = GetForegroundWindowSummary();
+        QueueDispatchDiagnostic(
+            $"{DateTimeOffset.Now:O} | AppCommandDiagnostics | DispatchResult | mechanism={mechanism} | targetHwnd=0x{target.Handle.ToInt64():X} | process={target.ProcessName}({target.ProcessId}) | class={target.ClassName} | command={commandName}({(int)command}) | delivered={result.interpreted.Delivered} | state={result.interpreted.State} | sendReturn={result.interpreted.SendMessageTimeoutReturned} | msgResult=0x{result.messageResult.ToInt64():X} | elapsedMs={result.elapsed.TotalMilliseconds:F3} | nativeError={result.interpreted.NativeError} | foregroundAfter={foregroundAfter}");
+
+        SetStatus(result.interpreted.State == AppCommandDeliveryState.Delivered
+            ? $"App command {commandName}: message delivered (app handling unknown)"
+            : result.interpreted.State == AppCommandDeliveryState.TimedOut
+                ? $"App command {commandName}: message timed out"
+                : $"App command {commandName}: send failed (Win32 {result.interpreted.NativeError})");
+    }
+
+    private async Task SendSyntheticMediaKeyAsync(AppMediaCommand command, string commandName)
+    {
+        var virtualKey = SyntheticMediaDiagnostics.GetVirtualKeyForCommand(command);
+        if (virtualKey == 0)
+        {
+            SetStatus($"Synthetic SendInput does not support command {commandName}.");
+            return;
+        }
+
+        var foregroundBefore = GetForegroundWindowSummary();
+        var marker = unchecked((nuint)_syntheticMediaMarker.Value);
+        var startTimestamp = Stopwatch.GetTimestamp();
+
+        QueueDispatchDiagnostic(
+            $"{DateTimeOffset.Now:O} | AppCommandDiagnostics | SyntheticDispatchStart | command={commandName}({(int)command}) | vk=0x{virtualKey:X2} | marker=0x{_syntheticMediaMarker.Value:X} | foregroundBefore={foregroundBefore}");
+
+        var result = await Task.Run(() =>
+        {
+            var inputs = new[]
+            {
+                new RawInputInterop.Input
+                {
+                    Type = RawInputInterop.INPUT_KEYBOARD,
+                    Data = new RawInputInterop.InputUnion
+                    {
+                        Keyboard = new RawInputInterop.KeybdInput
+                        {
+                            Vk = virtualKey,
+                            Scan = 0,
+                            Flags = 0,
+                            Time = 0,
+                            DwExtraInfo = marker
+                        }
+                    }
+                },
+                new RawInputInterop.Input
+                {
+                    Type = RawInputInterop.INPUT_KEYBOARD,
+                    Data = new RawInputInterop.InputUnion
+                    {
+                        Keyboard = new RawInputInterop.KeybdInput
+                        {
+                            Vk = virtualKey,
+                            Scan = 0,
+                            Flags = RawInputInterop.KEYEVENTF_KEYUP,
+                            Time = 0,
+                            DwExtraInfo = marker
+                        }
+                    }
+                }
+            };
+
+            var accepted = RawInputInterop.SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<RawInputInterop.Input>());
+            var elapsed = Stopwatch.GetElapsedTime(startTimestamp);
+            var nativeError = accepted == inputs.Length ? 0 : Marshal.GetLastPInvokeError();
+            return (accepted, nativeError, elapsed);
+        });
+
+        lock (_syntheticMediaKeyWindow)
+        {
+            _syntheticMediaKeyWindow[virtualKey] = DateTimeOffset.UtcNow;
+        }
+
+        var foregroundAfter = GetForegroundWindowSummary();
+        QueueDispatchDiagnostic(
+            $"{DateTimeOffset.Now:O} | AppCommandDiagnostics | SyntheticDispatchResult | command={commandName}({(int)command}) | vk=0x{virtualKey:X2} | requested=2 | accepted={result.accepted} | nativeError={result.nativeError} | elapsedMs={result.elapsed.TotalMilliseconds:F3} | foregroundAfter={foregroundAfter}");
+
+        SetStatus(result.accepted == 2
+            ? $"Synthetic command {commandName}: SendInput accepted 2/2 events"
+            : $"Synthetic command {commandName}: SendInput accepted {result.accepted}/2 events (Win32 {result.nativeError})");
+    }
+
+    private static string ResolveProcessName(int processId)
+    {
+        if (processId <= 0)
+        {
+            return "(unknown)";
+        }
+
+        try
+        {
+            return Process.GetProcessById(processId).ProcessName;
+        }
+        catch
+        {
+            return "(unknown)";
+        }
+    }
+
+    private static string ReadWindowClassName(IntPtr hwnd)
+    {
+        var classBuffer = new char[256];
+        var classLength = RawInputInterop.GetClassName(hwnd, classBuffer, classBuffer.Length);
+        return classLength > 0
+            ? new string(classBuffer, 0, classLength)
+            : "(unknown)";
+    }
+
+    private static string ReadWindowTitle(IntPtr hwnd)
+    {
+        var titleLength = RawInputInterop.GetWindowTextLength(hwnd);
+        var titleBuffer = new char[Math.Max(titleLength + 1, 1)];
+        _ = RawInputInterop.GetWindowText(hwnd, titleBuffer, titleBuffer.Length);
+        return new string(titleBuffer).TrimEnd('\0');
+    }
+
+    private async Task SendAppCommandAsync(AppMediaCommand command, string commandName)
+    {
+        if (ApplicationMediaWindowsList.SelectedItem is not AppWindowCandidate candidate)
+        {
+            SetStatus("Select a target application window first.");
+            return;
+        }
+
+        var foregroundBefore = GetForegroundWindowSummary();
+        var lParam = AppCommandDiagnostics.EncodeAppCommandLParam(command);
+        var timeoutMs = 300u;
+        var startTimestamp = Stopwatch.GetTimestamp();
+
+        QueueDispatchDiagnostic(
+            $"{DateTimeOffset.Now:O} | AppCommandDiagnostics | DispatchStart | targetHwnd=0x{candidate.Handle.ToInt64():X} | process={candidate.ProcessName}({candidate.ProcessId}) | class={candidate.ClassName} | command={commandName}({(int)command}) | lParam=0x{lParam.ToInt64():X8} | foregroundBefore={foregroundBefore}");
+
+        var result = await Task.Run(() =>
+        {
+            var timeoutResult = RawInputInterop.SendMessageTimeout(
+                candidate.Handle,
+                RawInputInterop.WM_APPCOMMAND,
+                candidate.Handle,
+                lParam,
+                RawInputInterop.SMTO_ABORTIFHUNG,
+                timeoutMs,
+                out var messageResult);
+
+            var elapsed = Stopwatch.GetElapsedTime(startTimestamp);
+            var returned = timeoutResult != IntPtr.Zero;
+            var nativeError = returned ? 0 : Marshal.GetLastPInvokeError();
+            var interpreted = AppCommandDiagnostics.InterpretSendResult(returned, nativeError, unchecked((nuint)messageResult.ToInt64()));
+            return (interpreted, elapsed, messageResult);
+        });
+
+        var foregroundAfter = GetForegroundWindowSummary();
+        QueueDispatchDiagnostic(
+            $"{DateTimeOffset.Now:O} | AppCommandDiagnostics | DispatchResult | targetHwnd=0x{candidate.Handle.ToInt64():X} | process={candidate.ProcessName}({candidate.ProcessId}) | class={candidate.ClassName} | command={commandName}({(int)command}) | delivered={result.interpreted.Delivered} | state={result.interpreted.State} | sendReturn={result.interpreted.SendMessageTimeoutReturned} | msgResult=0x{result.messageResult.ToInt64():X} | elapsedMs={result.elapsed.TotalMilliseconds:F3} | nativeError={result.interpreted.NativeError} | foregroundAfter={foregroundAfter}");
+
+        var summary = result.interpreted.State switch
+        {
+            AppCommandDeliveryState.Delivered => "message delivered to target window (application handling unknown)",
+            AppCommandDeliveryState.TimedOut => "message delivery timed out",
+            _ => $"message delivery failed (Win32 {result.interpreted.NativeError})"
+        };
+
+        SetStatus($"App command {commandName}: {summary}");
     }
 
     private async Task ExecuteManualActionAsync(MediaAction action)

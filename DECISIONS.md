@@ -41,5 +41,6 @@
 | Trigger OSD only for successful executed RawInput dispatch outcomes | Prevents misleading feedback for suppressed/release/rejected/duplicate inputs and preserves policy semantics | Implemented |
 | Position OSD by foreground window handle captured at request time | Keeps monitor selection aligned to action context in multi-monitor RDP scenarios | Implemented |
 | Keep OSD visuals and icon geometries in a separate resource dictionary | Reusable styling and icon assets without coupling visual definitions to presenter logic | Implemented |
+| Keep Pandora WM_HOTKEY support as diagnostics-only until manual validation | Prevents unverified targeting/delivery assumptions from entering automatic dispatch path; requires explicit Spy++ correlation first | Implemented for experimental workflow |
 
 Add dated entries for implementation choices, alternatives and evidence. Do not mark hypotheses verified without test results.

@@ -12,6 +12,7 @@
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
             <RowDefinition Height="140"/>
         </Grid.RowDefinitions>
@@ -81,9 +82,68 @@
             </DockPanel>
         </GroupBox>
 
-        <ListBox x:Name="DiagnosticList" Grid.Row="6" FontFamily="Consolas" FontSize="12"/>
+        <GroupBox Grid.Row="6" Header="Application Media Commands" Margin="0,0,0,6">
+            <DockPanel Margin="8,4,8,8">
+                <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+                    <Button Content="Refresh Application Windows" Width="190" Margin="0,0,8,0" Click="RefreshApplicationWindows_Click"/>
+                    <TextBlock Text="Filter" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                    <TextBox x:Name="ApplicationWindowFilterTextBox" Width="260" Margin="0,0,10,0" TextChanged="ApplicationWindowFilterTextBox_TextChangedWithRefresh"/>
+                    <TextBlock Text="Process" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                    <TextBox x:Name="ApplicationWindowProcessFilterTextBox" Width="140" Margin="0,0,10,0" TextChanged="ApplicationWindowFilterTextBox_TextChangedWithRefresh"/>
+                    <TextBlock Text="PID" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                    <TextBox x:Name="ApplicationWindowPidFilterTextBox" Width="70" Margin="0,0,10,0" TextChanged="ApplicationWindowFilterTextBox_TextChangedWithRefresh"/>
+                    <CheckBox x:Name="IncludeHiddenWindowsCheckBox" Content="Include hidden" Margin="0,0,10,0" Checked="WindowDiscoveryOptionChanged" Unchecked="WindowDiscoveryOptionChanged"/>
+                    <CheckBox x:Name="IncludeChildWindowsCheckBox" Content="Include child" Margin="0,0,10,0" Checked="WindowDiscoveryOptionChanged" Unchecked="WindowDiscoveryOptionChanged"/>
+                    <CheckBox x:Name="IncludeMessageOnlyWindowsCheckBox" Content="Include message-only" Margin="0,0,10,0" Checked="WindowDiscoveryOptionChanged" Unchecked="WindowDiscoveryOptionChanged"/>
+                    <TextBlock Text="Target" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                    <ComboBox x:Name="AppCommandTargetModeComboBox" Width="170" Margin="0,0,10,0" SelectedIndex="0">
+                        <ComboBoxItem Content="Selected Window"/>
+                        <ComboBoxItem Content="Shell Window"/>
+                        <ComboBoxItem Content="SendInput Synthetic"/>
+                    </ComboBox>
+                    <TextBlock Text="Delay (s)" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                    <TextBox x:Name="AppCommandDelaySecondsTextBox" Width="48" Margin="0,0,10,0" Text="5"/>
+                    <TextBlock Text="Synthetic handling" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                    <ComboBox x:Name="SyntheticMediaHandlingModeComboBox" Width="220" Margin="0,0,10,0" SelectedIndex="0" SelectionChanged="SyntheticMediaHandlingModeChanged">
+                        <ComboBoxItem Content="Apply normal suppression policy"/>
+                        <ComboBoxItem Content="Always pass through"/>
+                        <ComboBoxItem Content="Always suppress"/>
+                    </ComboBox>
+                    <Button Content="Play/Pause" Width="85" Margin="0,0,6,0" Click="AppCommandPlayPause_Click"/>
+                    <Button Content="Play" Width="65" Margin="0,0,6,0" Click="AppCommandPlay_Click"/>
+                    <Button Content="Pause" Width="65" Margin="0,0,6,0" Click="AppCommandPause_Click"/>
+                    <Button Content="Next Track" Width="85" Margin="0,0,6,0" Click="AppCommandNext_Click"/>
+                    <Button Content="Previous Track" Width="100" Margin="0,0,6,0" Click="AppCommandPrevious_Click"/>
+                    <Button Content="Stop" Width="65" Click="AppCommandStop_Click"/>
+                </WrapPanel>
+                <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+                    <TextBlock Text="WM_HOTKEY HWND" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                    <TextBox x:Name="HotKeyTargetHwndTextBox" Width="100" Margin="0,0,8,0" Text="0" TextChanged="HotKeyFieldsChanged"/>
+                    <Button Content="Find Pandora Window" Width="140" Margin="0,0,8,0" Click="FindPandoraWindow_Click"/>
+                    <TextBlock Text="ID" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                    <TextBox x:Name="HotKeyIdTextBox" Width="54" Margin="0,0,8,0" Text="0" TextChanged="HotKeyFieldsChanged"/>
+                    <TextBlock Text="Modifiers" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                    <TextBox x:Name="HotKeyModifiersTextBox" Width="54" Margin="0,0,8,0" Text="0" TextChanged="HotKeyFieldsChanged"/>
+                    <TextBlock Text="VK" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                    <ComboBox x:Name="HotKeyVirtualKeyComboBox" Width="190" Margin="0,0,10,0" SelectionChanged="HotKeyFieldsChanged" SelectedIndex="0">
+                        <ComboBoxItem Content="VK_MEDIA_PLAY_PAUSE (0xB3)" Tag="179"/>
+                        <ComboBoxItem Content="VK_MEDIA_NEXT_TRACK (0xB0)" Tag="176"/>
+                        <ComboBoxItem Content="VK_MEDIA_PREV_TRACK (0xB1)" Tag="177"/>
+                        <ComboBoxItem Content="VK_MEDIA_STOP (0xB2)" Tag="178"/>
+                    </ComboBox>
+                    <TextBlock Text="wParam" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                    <TextBlock x:Name="HotKeyWParamValueText" Width="95" VerticalAlignment="Center" Margin="0,0,10,0" FontFamily="Consolas"/>
+                    <TextBlock Text="lParam" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                    <TextBlock x:Name="HotKeyLParamValueText" Width="95" VerticalAlignment="Center" Margin="0,0,10,0" FontFamily="Consolas"/>
+                    <Button Content="Post WM_HOTKEY" Width="120" Click="PostHotKeyMessage_Click"/>
+                </WrapPanel>
+                <ListBox x:Name="ApplicationMediaWindowsList" FontFamily="Consolas" FontSize="11" Height="140" DisplayMemberPath="DisplayText" SelectionChanged="ApplicationMediaWindowsList_SelectionChanged"/>
+            </DockPanel>
+        </GroupBox>
 
-        <GroupBox Grid.Row="7" Header="Enumerated Raw Input devices" Margin="0,8,0,0">
+        <ListBox x:Name="DiagnosticList" Grid.Row="7" FontFamily="Consolas" FontSize="12"/>
+
+        <GroupBox Grid.Row="8" Header="Enumerated Raw Input devices" Margin="0,8,0,0">
             <ListBox x:Name="DeviceList" FontFamily="Consolas" FontSize="11"/>
         </GroupBox>
     </Grid>

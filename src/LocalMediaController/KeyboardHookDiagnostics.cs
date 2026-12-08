@@ -42,6 +42,10 @@ internal sealed class KeyboardHookDiagnostics : IDisposable
 
     public bool RdpForegroundOnly { get; set; } = true;
 
+    public SyntheticMediaEventHandlingMode SyntheticMediaEventHandlingMode { get; set; } = SyntheticMediaEventHandlingMode.ApplyNormalSuppressionPolicy;
+
+    public int SyntheticMarkerProcessId { get; set; } = Environment.ProcessId;
+
     public void Enable()
     {
         if (IsEnabled)
@@ -114,6 +118,14 @@ internal sealed class KeyboardHookDiagnostics : IDisposable
                     isTrackedMediaKey,
                     foregroundProcess);
 
+                var extraInfo = unchecked((ulong)data.DwExtraInfo);
+                var isApplicationGenerated = SyntheticMediaDiagnostics.IsApplicationGeneratedMarker(extraInfo, SyntheticMarkerProcessId);
+                var syntheticDecision = SyntheticMediaDiagnostics.EvaluateSyntheticHookDecision(
+                    SyntheticMediaEventHandlingMode,
+                    isApplicationGenerated,
+                    decision.Suppress,
+                    decision.Reason);
+
                 if (isTrackedMediaKey || CaptureAllKeys)
                 {
                     var state = message is RawInputInterop.WM_KEYDOWN or RawInputInterop.WM_SYSKEYDOWN
@@ -127,12 +139,14 @@ internal sealed class KeyboardHookDiagnostics : IDisposable
                         data.Time,
                         state,
                         isTrackedMediaKey,
-                        decision.Suppress,
-                        decision.Reason,
-                        foregroundProcess));
+                        syntheticDecision.Suppress,
+                        syntheticDecision.Reason,
+                        foregroundProcess,
+                        extraInfo,
+                        syntheticDecision.IsApplicationGenerated));
                 }
 
-                if (isTrackedMediaKey && decision.Suppress)
+                if (isTrackedMediaKey && syntheticDecision.Suppress)
                 {
                     return new IntPtr(1);
                 }
@@ -160,7 +174,9 @@ internal sealed class KeyboardHookDiagnostics : IDisposable
         bool IsTrackedMediaKey,
         bool Suppressed,
         string SuppressionReason,
-        string ForegroundProcessName);
+        string ForegroundProcessName,
+        ulong ExtraInfo,
+        bool IsApplicationGenerated);
 
     private static string GetForegroundProcessName()
     {

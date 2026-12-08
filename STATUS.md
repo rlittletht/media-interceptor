@@ -205,6 +205,98 @@ Perform manual Phase 3 validation locally with suppression + action dispatch ena
   - Did not introduce fallback dispatch to arbitrary sessions.
   - Did not modify Raw Input, keyboard hook, volume control, or overlay lifecycle behavior.
 
+## 2026-12-08 Experimental WM_APPCOMMAND diagnostics update
+- Manual finding prior to this update: Pandora desktop app exposes no registered GSMTC session while running; Foobar2000 continues to work through GSMTC.
+- Added `Application Media Commands` diagnostic panel for targeted WM_APPCOMMAND experiments:
+  - Enumerates top-level windows with `EnumWindows` and displays title, process name, PID, HWND, class name, visibility.
+  - Excludes LocalMediaController process windows and known RDP client windows (`msrdc`, `mstsc`).
+  - Supports manual refresh and explicit user selection of a target window.
+- Added experimental command buttons (manual, targeted only):
+  - Play/Pause, Play, Pause, Next Track, Previous Track, Stop.
+- Message delivery implementation:
+  - Uses `SendMessageTimeout` with `SMTO_ABORTIFHUNG` and bounded timeout.
+  - Encodes APPCOMMAND in high word of `lParam`.
+  - Executes dispatch off UI thread.
+  - Does not activate/restore/minimize target windows and does not change foreground window intentionally.
+- Added diagnostics for each send attempt:
+  - Target HWND/process/PID/class.
+  - Command name and numeric value.
+  - SendMessageTimeout returned state.
+  - Message result value.
+  - Elapsed execution time.
+  - Native timeout/error when applicable.
+  - Foreground window before/after dispatch.
+  - Logs explicitly distinguish message delivery from confirmed playback execution.
+- Scope preserved:
+  - No integration with automatic media dispatcher.
+  - No broadcast to all windows.
+  - No automatic app targeting.
+  - No SendInput/synthetic keyboard fallback.
+
+## 2026-12-08 Experimental shell/appcommand and synthetic media diagnostics update
+- Manual finding before this update:
+  - Pandora does not expose GSMTC sessions.
+  - Pandora responds to physical next/previous while Notepad has focus.
+  - Targeted WM_APPCOMMAND to selected Pandora top-level window did not show visible playback response.
+- Added Experiment 1 extensions (shell media commands):
+  - Application Media Commands panel now supports target mode selection:
+	- Selected window
+	- Shell window (`GetShellWindow`)
+	- SendInput synthetic
+  - Existing bounded `SendMessageTimeout` delivery path reused.
+  - Diagnostics include mechanism, target HWND/process/class, message result, elapsed time, and foreground before/after.
+  - Delivery logs continue to distinguish message delivery from confirmed playback execution.
+- Added Experiment 2 synthetic media-key diagnostics:
+  - Added SendInput path for:
+	- `VK_MEDIA_PLAY_PAUSE`
+	- `VK_MEDIA_NEXT_TRACK`
+	- `VK_MEDIA_PREV_TRACK`
+	- `VK_MEDIA_STOP`
+  - Sends key-down + key-up with application marker in `KEYBDINPUT.dwExtraInfo`.
+  - Keyboard hook now logs `dwExtraInfo` and identifies app-generated synthetic events.
+  - Added synthetic hook handling option:
+	- Apply normal suppression policy (default)
+	- Always pass through
+	- Always suppress
+  - Existing handling for other injected events remains unchanged.
+- Added Experiment 3 delayed execution:
+  - Configurable command delay (default 5 seconds) to allow focus switch before command execution.
+  - Command execution remains off UI thread and does not intentionally change foreground.
+- Added synthetic feedback-loop protection:
+  - Raw Input media-action candidate path now correlates recent app-generated synthetic media virtual keys and skips matching candidates within a bounded window.
+  - Skip decisions are explicitly logged.
+- Scope preserved:
+  - No automatic invocation of synthetic keys from physical keys.
+  - No temporary hook disable.
+  - No WM_APPCOMMAND broadcast.
+  - No change to existing GSMTC, volume, overlay, or core suppression architecture.
+
+## 2026-12-08 Experimental WM_HOTKEY posting diagnostics update
+- Added WM_HOTKEY diagnostic controls in Application Media Commands panel:
+  - Editable target HWND (hex/decimal), registration ID, modifier flags, media virtual key selector.
+  - Live preview of encoded `wParam` and `lParam` values in hex.
+  - `Post WM_HOTKEY` command button.
+- Reused delayed execution control for WM_HOTKEY posting so experiments can be triggered before switching focus to Windows App.
+- WM_HOTKEY posting implementation:
+  - Uses `PostMessage(WM_HOTKEY)` with:
+	- `wParam` = registration ID,
+	- `lParam` = low-word modifiers + high-word virtual key.
+  - Validates target HWND with `IsWindow` before posting.
+  - Executes post operation off UI thread.
+  - Logs target HWND/process/class, parameters, post result, native error and foreground before/after.
+  - Explicitly treats successful posting as delivery only, not confirmed playback execution.
+- Extended window discovery diagnostics:
+  - Optional inclusion of hidden windows.
+  - Optional inclusion of child windows.
+  - Optional inclusion of message-only windows.
+  - Added process-name and PID filtering.
+  - Window rows now include class, caption, parent HWND and visibility.
+- Scope preserved:
+  - No new global hotkey registration.
+  - No keyboard injection required for WM_HOTKEY path.
+  - No broadcast WM_HOTKEY posting.
+  - No automatic media-dispatch integration or app-specific hardcoding.
+
 ### Automated validation (Phase 4 update)
 - `dotnet build LocalMediaController.slnx` — passed.
 - `dotnet test` (`Project=LocalMediaController.Tests`) — passed, 52 tests, 0 failures.
@@ -294,6 +386,73 @@ Perform manual Phase 3 validation locally with suppression + action dispatch ena
   - `LLKHF_INJECTED` events are still eligible for suppression.
   - Ordinary keyboard input is never suppressed.
   - Per-media-event diagnostics now include suppress/pass decision and reason (`SuppressionDisabled`, `ForegroundNotRdpClient`, `SuppressedRdpForeground`, `SuppressedGlobal`) plus hook foreground process name.
+
+## 2026-12-08 WM_HOTKEY Pandora discovery diagnostics update
+- Extended the experimental WM_HOTKEY diagnostics panel with **Find Pandora Window**.
+- Added Pandora-focused window discovery that enumerates windows for Pandora processes across:
+  - top-level windows,
+  - child windows,
+  - message-only windows,
+  - hidden windows.
+- Captured and surfaced/logged per-window diagnostics for:
+  - HWND,
+  - process name + PID,
+  - thread ID,
+  - class,
+  - caption,
+  - parent HWND,
+  - owner HWND,
+  - first child HWND,
+  - style/exstyle,
+  - visibility.
+- Implemented initial Pandora receiver criteria exactly as requested:
+  - process name `Pandora` (case-insensitive),
+  - class `Chrome_WidgetWin_0`,
+  - empty caption,
+  - no owner window,
+  - no child windows.
+- Discovery behavior:
+  - exactly one match: auto-populates WM_HOTKEY target HWND,
+  - multiple matches: lists candidates for manual selection and does not auto-select,
+  - zero matches: logs all discovered Pandora windows with full properties to aid investigation.
+- Retained manual HWND entry and selection-driven HWND population for Spy++ comparison workflows.
+- Preserved delayed WM_HOTKEY execution and existing experimental posting flow for foreground-focus testing.
+- Kept this strictly diagnostic/experimental; no integration into automatic media action dispatch.
+
+### Automated validation (WM_HOTKEY Pandora discovery)
+- `dotnet build LocalMediaController.slnx` — passed.
+- `run_tests` (`Project=LocalMediaController.Tests`) — passed, 87 tests, 0 failures.
+
+### Manual validation required (gate)
+- Validate on local machine with Pandora and Spy++:
+  1. Use **Find Pandora Window** and record discovered/selected HWND.
+  2. Confirm discovered target HWND matches the Spy++ WM_HOTKEY receiver HWND.
+  3. Test delayed posting while Windows App has foreground focus using confirmed mappings:
+	 - Play/Pause: `id=0`, `modifiers=0`, `VK=0xB3`, expected `lParam=0x00B30000`.
+	 - Next Track: `id=1`, `modifiers=0`, `VK=0xB0`, expected `lParam=0x00B00000`.
+	 - Previous Track: `id=2`, `modifiers=0`, `VK=0xB1`, expected `lParam=0x00B10000`.
+  4. If multiple candidates are shown, manually select one candidate and repeat tests; do not assume equivalence.
+  5. If no criteria match occurs, use logged Pandora window properties for follow-up refinement.
+- Do not integrate Pandora WM_HOTKEY routing into automatic dispatch until these manual checks are completed.
+
+## 2026-12-08 Pandora style-predicate refinement update
+- Manual validation identified two Pandora candidates that matched process/class/caption/owner/child criteria but diverged by style/exstyle.
+- Refined the Pandora receiver predicate to add bitmask checks using unsigned 32-bit style values read from `GWL_STYLE` and `GWL_EXSTYLE`:
+  - require `WS_CAPTION` composite bits (`(style & 0x00C00000) == 0x00C00000`),
+  - reject `WS_POPUP` (`(style & 0x80000000) != 0`),
+  - reject `WS_EX_TOOLWINDOW` (`(exStyle & 0x00000080) != 0`).
+- Predicate intentionally does **not** require `WS_VISIBLE` and does not include transient state exclusions (`WS_MINIMIZE`, `WS_MAXIMIZE`, `WS_DISABLED`).
+- Discovery diagnostics now emit an explicit decision reason (`Accepted` or `Rejected:<reason>`) for every evaluated Pandora window candidate.
+- Added testable Core helper for Pandora candidate evaluation and selection to keep style-mask logic deterministic and unit-testable.
+
+### Automated validation (Pandora style predicate)
+- `dotnet build LocalMediaController.slnx` — passed.
+- `run_tests` (`Project=LocalMediaController.Tests`) — passed, 93 tests, 0 failures.
+
+### Manual validation required (gate)
+- Re-run **Find Pandora Window** with current Pandora build and confirm only the expected style/exstyle window remains eligible.
+- Validate WM_HOTKEY posting for all three mappings against the discovered HWND while Windows App has foreground focus.
+- Keep dispatcher integration disabled pending this manual confirmation.
 
 ## 2026-12-07 registration investigation update (ERROR_INVALID_PARAMETER)
 - Investigated Win32 error 87 from `RegisterRawInputDevices` and focused on the existing Phase 1 registration path.
