@@ -1,8 +1,8 @@
 using System.ComponentModel;
-using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Threading;
+using LocalMediaController.Core;
 
 namespace LocalMediaController;
 
@@ -12,11 +12,14 @@ internal sealed class LocalMediaOverlayPresenter : IDisposable
     private const double BottomMarginDip = 64d;
     private readonly Dispatcher _dispatcher;
     private readonly DispatcherTimer _hideTimer;
+    private readonly Action<string>? _diagnostic;
+    private readonly OverlayLifecycleController _lifecycleController = new();
     private LocalMediaOverlayWindow? _window;
 
-    public LocalMediaOverlayPresenter(Dispatcher dispatcher)
+    public LocalMediaOverlayPresenter(Dispatcher dispatcher, Action<string>? diagnostic = null)
     {
         _dispatcher = dispatcher;
+        _diagnostic = diagnostic;
         _hideTimer = new DispatcherTimer(DispatcherPriority.Background, _dispatcher)
         {
             Interval = TimeSpan.FromMilliseconds(1400)
@@ -33,6 +36,17 @@ internal sealed class LocalMediaOverlayPresenter : IDisposable
         }
 
         var window = EnsureWindow();
+        var wasVisible = window.IsVisible;
+        var presentation = _lifecycleController.OnPresentationRequested(wasVisible);
+
+        Log($"presentation requested | generation={presentation.Generation} | wasVisible={wasVisible} | phaseAfter={presentation.PhaseAfterPresentation}");
+
+        if (presentation.CancelFadeIn || presentation.CancelFadeOut)
+        {
+            window.CancelOpacityAnimations();
+            Log($"animation cancelled | generation={presentation.Generation} | cancelFadeIn={presentation.CancelFadeIn} | cancelFadeOut={presentation.CancelFadeOut}");
+        }
+
         window.PrepareForShow();
         window.ApplyDisplay(display);
         window.Width = OverlayWidthDip;
@@ -58,8 +72,18 @@ internal sealed class LocalMediaOverlayPresenter : IDisposable
             0,
             RawInputInterop.SWP_NOMOVE | RawInputInterop.SWP_NOSIZE | RawInputInterop.SWP_NOACTIVATE | RawInputInterop.SWP_SHOWWINDOW), "SetWindowPos");
 
-        _hideTimer.Stop();
-        _hideTimer.Start();
+        if (presentation.StartFadeIn)
+        {
+            Log($"fade-in start | generation={presentation.Generation}");
+            window.StartFadeIn(() =>
+            {
+                var completion = _lifecycleController.OnFadeInCompleted(presentation.Generation);
+                Log($"fade-in completion | generation={presentation.Generation} | stale={completion.IsStale} | phase={completion.PhaseAfterCompletion}");
+            });
+        }
+
+        RestartDismissTimer(presentation.Generation, "presentation");
+        Log($"presentation completed | generation={presentation.Generation} | isVisibleBefore={wasVisible} | isVisibleAfter={window.IsVisible}");
     }
 
     private void PositionWindow(LocalMediaOverlayWindow window, nint targetWindowHandle)
@@ -160,11 +184,48 @@ internal sealed class LocalMediaOverlayPresenter : IDisposable
     private void HideTimer_Tick(object? sender, EventArgs e)
     {
         _hideTimer.Stop();
-        _window?.Dismiss();
+        Log("dismiss timer tick");
+
+        if (_window is null)
+        {
+            return;
+        }
+
+        var dismiss = _lifecycleController.OnDismissTimerTick(SystemParameters.ClientAreaAnimation);
+        Log($"dismiss evaluation | generation={dismiss.Generation} | startFadeOut={dismiss.StartFadeOut} | hideImmediately={dismiss.HideImmediately}");
+
+        if (dismiss.HideImmediately)
+        {
+            Log($"window hide | generation={dismiss.Generation} | reason=animationsDisabled");
+            _window.HideOverlayWindow();
+            _lifecycleController.OnWindowHidden();
+            return;
+        }
+
+        if (!dismiss.StartFadeOut)
+        {
+            return;
+        }
+
+        Log($"fade-out start | generation={dismiss.Generation}");
+        _window.StartFadeOut(() =>
+        {
+            var completion = _lifecycleController.OnFadeOutCompleted(dismiss.Generation);
+            Log($"fade-out completion | generation={dismiss.Generation} | stale={completion.IsStale} | hide={completion.HideWindow} | phase={completion.PhaseAfterCompletion}");
+            if (!completion.HideWindow)
+            {
+                return;
+            }
+
+            Log($"window hide | generation={dismiss.Generation} | reason=fadeOutCompleted");
+            _window.HideOverlayWindow();
+            _lifecycleController.OnWindowHidden();
+        });
     }
 
     public void Dispose()
     {
+        StopDismissTimer("dispose");
         _hideTimer.Stop();
         _hideTimer.Tick -= HideTimer_Tick;
 
@@ -174,7 +235,36 @@ internal sealed class LocalMediaOverlayPresenter : IDisposable
         }
 
         _window.HideOverlayWindow();
+        _lifecycleController.OnWindowHidden();
         _window.Close();
         _window = null;
+    }
+
+    private void RestartDismissTimer(long generation, string reason)
+    {
+        if (_hideTimer.IsEnabled)
+        {
+            _hideTimer.Stop();
+            Log($"dismiss timer stop | generation={generation} | reason={reason}");
+        }
+
+        _hideTimer.Start();
+        Log($"dismiss timer start | generation={generation} | reason={reason} | intervalMs={_hideTimer.Interval.TotalMilliseconds:0}");
+    }
+
+    private void StopDismissTimer(string reason)
+    {
+        if (!_hideTimer.IsEnabled)
+        {
+            return;
+        }
+
+        _hideTimer.Stop();
+        Log($"dismiss timer stop | generation={_lifecycleController.GetSnapshot().CurrentGeneration} | reason={reason}");
+    }
+
+    private void Log(string message)
+    {
+        _diagnostic?.Invoke($"{DateTimeOffset.Now:O} | LocalOverlayLifecycle | {message}");
     }
 }

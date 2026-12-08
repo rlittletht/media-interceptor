@@ -45,7 +45,7 @@ public partial class MainWindow : Window
             _mediaPlaybackService,
             new MediaActionDeduplicator(TimeSpan.FromMilliseconds(250)),
             ParseVolumeStepScalar());
-        _overlayPresenter = new LocalMediaOverlayPresenter(Dispatcher);
+        _overlayPresenter = new LocalMediaOverlayPresenter(Dispatcher, QueueDispatchDiagnostic);
         _dispatchWorker = new MediaActionDispatchWorker(
             _localActionDispatcher,
             BuildDispatchContext,

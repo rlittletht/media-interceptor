@@ -29,9 +29,9 @@ public readonly record struct LocalMediaOverlayDisplay(
 
 public sealed partial class LocalMediaOverlayWindow : Window
 {
-    private static readonly Duration FadeOutDuration = new(TimeSpan.FromMilliseconds(180));
     private bool _nativeStylesApplied;
-    private int _dismissSequence;
+    private static readonly Duration FadeInDuration = new(TimeSpan.FromMilliseconds(70));
+    private static readonly Duration FadeOutDuration = new(TimeSpan.FromMilliseconds(180));
 
     public LocalMediaOverlayWindow()
     {
@@ -76,10 +76,33 @@ public sealed partial class LocalMediaOverlayWindow : Window
 
     internal void PrepareForShow()
     {
-        Interlocked.Increment(ref _dismissSequence);
         BeginAnimation(OpacityProperty, null);
         Opacity = 1d;
         Visibility = Visibility.Visible;
+    }
+
+    internal void StartFadeIn(Action onCompleted)
+    {
+        BeginAnimation(OpacityProperty, null);
+        Opacity = 0d;
+
+        var animation = new DoubleAnimation(0d, 1d, FadeInDuration)
+        {
+            FillBehavior = FillBehavior.Stop
+        };
+
+        animation.Completed += (_, _) =>
+        {
+            Opacity = 1d;
+            onCompleted();
+        };
+
+        BeginAnimation(OpacityProperty, animation, HandoffBehavior.SnapshotAndReplace);
+    }
+
+    internal void CancelOpacityAnimations()
+    {
+        BeginAnimation(OpacityProperty, null);
     }
 
     public void ApplyNativeStyles()
@@ -106,15 +129,8 @@ public sealed partial class LocalMediaOverlayWindow : Window
         _nativeStylesApplied = true;
     }
 
-    internal void Dismiss()
+    internal void StartFadeOut(Action onCompleted)
     {
-        if (!SystemParameters.ClientAreaAnimation)
-        {
-            HideOverlayWindow();
-            return;
-        }
-
-        var completionSequence = Interlocked.Increment(ref _dismissSequence);
         var animation = new DoubleAnimation(1d, 0d, FadeOutDuration)
         {
             FillBehavior = FillBehavior.Stop
@@ -122,12 +138,7 @@ public sealed partial class LocalMediaOverlayWindow : Window
 
         animation.Completed += (_, _) =>
         {
-            if (completionSequence != Volatile.Read(ref _dismissSequence))
-            {
-                return;
-            }
-
-            HideOverlayWindow();
+            onCompleted();
         };
 
         BeginAnimation(OpacityProperty, animation, HandoffBehavior.SnapshotAndReplace);
@@ -135,7 +146,6 @@ public sealed partial class LocalMediaOverlayWindow : Window
 
     internal void HideOverlayWindow()
     {
-        Interlocked.Increment(ref _dismissSequence);
         BeginAnimation(OpacityProperty, null);
         Opacity = 1d;
 

@@ -148,6 +148,33 @@ Perform manual Phase 3 validation locally with suppression + action dispatch ena
 - Play/Pause result clarity:
   - GSMTC play/pause result message now includes observed resulting status (`Playing`, `Paused`, `Stopped`, or `Toggled`) when available.
 
+## 2026-12-08 Local media OSD dismissal regression fix
+- Root cause identified:
+  - Overlay dismissal/timer/fade state depended on imperative branches in presenter/window instead of a single generation-aware lifecycle state.
+  - After hidden→show transitions, stale animation state/callback ordering could leave dismissal sequencing inconsistent for the new presentation.
+  - Timer control and fade callback validity were not centrally modeled, so stale completions could race with newer presentations.
+- Remediation implemented:
+  - Added `OverlayLifecycleController` in Core to own generation, visibility phase, timer activity, and fade completion staleness checks.
+  - Refactored presenter to call a common timer-restart path for every presentation request (hidden, visible, fading-in, fading-out).
+  - Added explicit cancellation of prior opacity animations on new presentation requests.
+  - Added generation-guarded fade completion handling so stale callbacks cannot hide or modify newer presentations.
+  - Ensured timeout path always leads to fade-out + `Window.Hide()` (or immediate hide when animations are disabled).
+  - Preserved single-window reuse, non-activation, click-through and monitor positioning behavior.
+- Added lifecycle diagnostics:
+  - presentation request with generation and visibility before/after,
+  - timer start/stop/tick,
+  - fade-in start/completion,
+  - fade-out start/cancel/completion,
+  - window hide events.
+- Added regression unit coverage for:
+  1. Hidden → show → timeout → fade-out → hidden.
+  2. Visible → update → timeout → fade-out → hidden.
+  3. Repeated hidden/show/hide cycles.
+  4. New presentation during fade-in.
+  5. New presentation during fade-out.
+  6. Repeated presentation requests extending dismissal timeout.
+  7. Animations-disabled timeout behavior.
+
 ### Automated validation (Phase 4 update)
 - `dotnet build LocalMediaController.slnx` — passed.
 - `dotnet test` (`Project=LocalMediaController.Tests`) — passed, 52 tests, 0 failures.
