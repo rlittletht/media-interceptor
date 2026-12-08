@@ -11,6 +11,7 @@
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
             <RowDefinition Height="140"/>
         </Grid.RowDefinitions>
@@ -73,9 +74,16 @@
             <TextBlock x:Name="KeyboardHookCallbackCountText" Margin="16,0,0,0" Foreground="#555" FontFamily="Consolas"/>
         </DockPanel>
 
-        <ListBox x:Name="DiagnosticList" Grid.Row="5" FontFamily="Consolas" FontSize="12"/>
+        <GroupBox Grid.Row="5" Header="Local media sessions" Margin="0,0,0,6">
+            <DockPanel Margin="8,4,8,8">
+                <Button DockPanel.Dock="Top" Content="Refresh Media Sessions" Width="160" Margin="0,0,0,8" Click="RefreshMediaSessions_Click"/>
+                <ListBox x:Name="LocalMediaSessionsList" FontFamily="Consolas" FontSize="11" Height="120"/>
+            </DockPanel>
+        </GroupBox>
 
-        <GroupBox Grid.Row="6" Header="Enumerated Raw Input devices" Margin="0,8,0,0">
+        <ListBox x:Name="DiagnosticList" Grid.Row="6" FontFamily="Consolas" FontSize="12"/>
+
+        <GroupBox Grid.Row="7" Header="Enumerated Raw Input devices" Margin="0,8,0,0">
             <ListBox x:Name="DeviceList" FontFamily="Consolas" FontSize="11"/>
         </GroupBox>
     </Grid>

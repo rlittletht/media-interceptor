@@ -19,6 +19,7 @@ public partial class MainWindow : Window
     private readonly DirectHidDiagnostics _directHidDiagnostics;
     private readonly ILocalVolumeService _volumeService;
     private readonly ILocalMediaPlaybackService _mediaPlaybackService;
+    private readonly ILocalMediaSessionDiagnostics _localMediaSessionDiagnostics;
     private readonly ILocalMediaActionDispatcher _localActionDispatcher;
     private readonly MediaActionDispatchWorker _dispatchWorker;
     private readonly LocalMediaOverlayPresenter _overlayPresenter;
@@ -39,7 +40,8 @@ public partial class MainWindow : Window
         _keyboardHookDiagnostics = new KeyboardHookDiagnostics(SetStatus, AddKeyboardHookDiagnostic, AddKeyboardHookLifecycleLog);
         _directHidDiagnostics = new DirectHidDiagnostics(SetStatus, AddDirectHidDiagnostic);
         _volumeService = new NAudioVolumeService();
-        _mediaPlaybackService = new GsmtcMediaPlaybackService();
+        _mediaPlaybackService = new GsmtcMediaPlaybackService(QueueDispatchDiagnostic);
+        _localMediaSessionDiagnostics = (ILocalMediaSessionDiagnostics)_mediaPlaybackService;
         _localActionDispatcher = new LocalMediaActionDispatcher(
             _volumeService,
             _mediaPlaybackService,
@@ -63,6 +65,8 @@ public partial class MainWindow : Window
         _batchTimer.Start();
         RefreshDirectHidDevices();
         _ = RefreshVolumeStateAsync();
+        _localMediaSessionDiagnostics.SessionsChanged += LocalMediaSessionDiagnostics_SessionsChanged;
+        _ = RefreshLocalMediaSessionsAsync("Startup");
         _initializingUi = false;
     }
 
@@ -896,6 +900,63 @@ public partial class MainWindow : Window
         LocalVolumeStateText.Text = $"Local volume {(int)Math.Round(state.Scalar * 100f)}% | Mute={state.IsMuted}";
     }
 
+    private async void RefreshMediaSessions_Click(object sender, RoutedEventArgs e)
+    {
+        await RefreshLocalMediaSessionsAsync("ManualRefresh");
+    }
+
+    private async Task RefreshLocalMediaSessionsAsync(string reason)
+    {
+        try
+        {
+            var snapshots = await _localMediaSessionDiagnostics.GetSessionsAsync(CancellationToken.None);
+
+            if (!Dispatcher.CheckAccess())
+            {
+                await Dispatcher.BeginInvoke(() => RenderLocalMediaSessions(snapshots, reason));
+                return;
+            }
+
+            RenderLocalMediaSessions(snapshots, reason);
+        }
+        catch (Exception exception)
+        {
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | LocalMediaSessions | RefreshFailed | reason={reason} | error={exception.Message}");
+            if (Dispatcher.CheckAccess())
+            {
+                LocalMediaSessionsList.Items.Clear();
+                LocalMediaSessionsList.Items.Add($"(refresh failed) {exception.Message}");
+            }
+        }
+    }
+
+    private void RenderLocalMediaSessions(IReadOnlyList<LocalMediaSessionSnapshot> snapshots, string reason)
+    {
+        LocalMediaSessionsList.Items.Clear();
+        if (snapshots.Count == 0)
+        {
+            LocalMediaSessionsList.Items.Add("(no registered media sessions)");
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | LocalMediaSessions | PanelUpdated | reason={reason} | count=0");
+            return;
+        }
+
+        foreach (var session in snapshots)
+        {
+            var currentMark = session.IsCurrent ? "[Current]" : "[ ]";
+            LocalMediaSessionsList.Items.Add(
+                $"{currentMark} {session.SourceAppUserModelId} | Status={session.PlaybackStatus} | " +
+                $"Actions={session.SupportedActions} | Title='{session.Title}' | Artist='{session.Artist}' | Album='{session.Album}'");
+        }
+
+        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | LocalMediaSessions | PanelUpdated | reason={reason} | count={snapshots.Count}");
+    }
+
+    private async void LocalMediaSessionDiagnostics_SessionsChanged(object? sender, LocalMediaSessionsChangedEventArgs e)
+    {
+        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | LocalMediaSessions | Notification | type={e.Reason}");
+        await RefreshLocalMediaSessionsAsync(e.Reason);
+    }
+
     private async Task ExecuteManualActionAsync(MediaAction action)
     {
         var request = new MediaActionRequest(
@@ -1002,6 +1063,11 @@ public partial class MainWindow : Window
         _foregroundEventCallback = null;
 
         _batchTimer.Stop();
+        _localMediaSessionDiagnostics.SessionsChanged -= LocalMediaSessionDiagnostics_SessionsChanged;
+        if (_mediaPlaybackService is IDisposable disposablePlaybackService)
+        {
+            disposablePlaybackService.Dispose();
+        }
         _overlayPresenter.Dispose();
         _dispatchWorker.Dispose();
         _directHidDiagnostics.Dispose();

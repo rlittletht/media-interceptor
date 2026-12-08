@@ -181,6 +181,30 @@ Perform manual Phase 3 validation locally with suppression + action dispatch ena
   7. Animations-disabled timeout behavior.
   8. `ShowWindow` return semantics (`0` return continues when window becomes visible).
 
+## 2026-12-08 GSMTC session diagnostics and media-session panel update
+- Investigated local media playback incompatibility where `PlayPause` dispatch could return `No active media session` while local audio playback was present.
+- Added detailed GSMTC diagnostics to distinguish discovery/selection failure modes:
+  - Session manager initialization start/success/failure.
+  - Registered session count (`GetSessions`).
+  - Current session result (`GetCurrentSession`).
+  - Per-session source app id, playback status, supported controls, title/artist/album metadata.
+  - Selected session and reason (`CurrentSession` policy retained).
+  - `CurrentSessionChanged` and `SessionsChanged` notifications.
+  - Session discovery/metadata exceptions.
+- Session-lifetime behavior:
+  - Session manager is initialized once and event subscriptions are tracked.
+  - Action execution resolves current session at execution time (no stale session caching).
+  - Session manager events are unsubscribed and resources disposed on shutdown.
+- Added UI diagnostics panel:
+  - `Local media sessions` section with `Refresh Media Sessions` button.
+  - Displays all registered sessions and highlights current session.
+  - Shows playback status, title/artist/album and supported actions.
+  - Panel refreshes on manual request and on GSMTC session-change notifications.
+- Preserved existing dispatch behavior:
+  - Kept current-session-only action dispatch policy.
+  - Did not introduce fallback dispatch to arbitrary sessions.
+  - Did not modify Raw Input, keyboard hook, volume control, or overlay lifecycle behavior.
+
 ### Automated validation (Phase 4 update)
 - `dotnet build LocalMediaController.slnx` — passed.
 - `dotnet test` (`Project=LocalMediaController.Tests`) — passed, 52 tests, 0 failures.
