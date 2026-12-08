@@ -13,7 +13,8 @@ public readonly record struct MediaActionRequest(
     bool IsRelease,
     MediaCommandSource Source,
     string Signature,
-    DateTimeOffset Timestamp);
+    DateTimeOffset Timestamp,
+    nint ForegroundWindowHandle = 0);
 
 public readonly record struct DispatchContext(
     bool EnableLocalMediaActions,

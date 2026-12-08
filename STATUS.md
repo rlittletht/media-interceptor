@@ -119,6 +119,35 @@ Perform manual Phase 3 validation locally with suppression + action dispatch ena
   - `Enable Automatic Hook Management` (default off).
   - `Automatic Hook Reinstall Delay (ms)` (default `250`).
 
+## 2026-12-08 Local media OSD implementation update
+- Implemented reusable WPF local media on-screen display (OSD) window for local action outcomes.
+- OSD is non-activating and non-interactive by design:
+  - `WindowStyle=None`, `ResizeMode=NoResize`, `AllowsTransparency=True`, `ShowActivated=False`, `ShowInTaskbar=False`, `Topmost=True`.
+  - Native extended styles applied before first display: `WS_EX_NOACTIVATE`, `WS_EX_TOOLWINDOW`, `WS_EX_TRANSPARENT`.
+  - Display uses non-activating native show/position behavior.
+- OSD uses a single reusable window instance; no per-event window recreation.
+- OSD visual resources are separated from implementation in `Overlay/LocalMediaOverlayResources.xaml` and include vector geometries for:
+  - volume low/medium/high/muted,
+  - play/pause,
+  - next/previous,
+  - stop.
+- OSD trigger policy:
+  - Show only for successful, executed `RawInput` local action dispatch results.
+  - Do not show for suppressed key events, release reports, policy rejections, queue failures, or duplicate-skipped requests.
+  - Manual dispatch test buttons do not trigger OSD.
+- Monitor-aware placement:
+  - Uses foreground window handle captured at media-action request time.
+  - Resolves monitor from that handle (`MonitorFromWindow`) and target work area (`GetMonitorInfo`).
+  - Re-evaluates monitor on every OSD request.
+  - Falls back to nearest/primary monitor when needed.
+  - Positions centered near bottom with a default 64 DIP bottom margin.
+  - Clamps within target work area; supports multi-monitor, negative coordinates, and per-window DPI scaling.
+- Volume OSD behavior:
+  - For `VolumeUp`, `VolumeDown`, `Mute`, reads back actual endpoint state after execution via `GetStateAsync`.
+  - Displays actual volume percentage + mute state and icon selected from the readback state.
+- Play/Pause result clarity:
+  - GSMTC play/pause result message now includes observed resulting status (`Playing`, `Paused`, `Stopped`, or `Toggled`) when available.
+
 ### Automated validation (Phase 4 update)
 - `dotnet build LocalMediaController.slnx` — passed.
 - `dotnet test` (`Project=LocalMediaController.Tests`) — passed, 52 tests, 0 failures.
@@ -131,6 +160,15 @@ Perform manual Phase 3 validation locally with suppression + action dispatch ena
   4. Confirm reinstall is skipped when foreground changes before timer fires.
   5. Confirm local media action behavior remains unchanged from Phase 3 policy.
 - Do not mark Phase 4 verified until these manual checks are completed by the user.
+
+### Manual validation required (OSD)
+- Validate with `msrdc` and/or `mstsc` focused while suppression + local actions are enabled:
+  1. Trigger each supported local action (`VolumeUp`, `VolumeDown`, `Mute`, `Next`, `Previous`, `PlayPause`, `Stop`).
+  2. Confirm OSD appears only when the local action executes successfully.
+  3. Confirm no OSD appears for release/duplicate/rejected paths.
+  4. Confirm OSD appears on the monitor containing the foreground RDP window.
+  5. Confirm OSD does not steal focus or interrupt keyboard capture.
+  6. Confirm volume OSD values reflect post-action readback, not requested delta.
 - Preserved existing Raw Input diagnostics path and registration behavior.
 - Added `KeyboardHook` experimental capture (`WH_KEYBOARD_LL`) with runtime enable/disable, media/volume VK filtering, key down/up, scan code, hook flags and timestamps.
 - Added `DirectHid` experimental capture with HidSharp:

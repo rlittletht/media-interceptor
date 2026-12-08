@@ -9,6 +9,7 @@ internal sealed class MediaActionDispatchWorker : IDisposable
     private readonly Func<DispatchContext> _contextProvider;
     private readonly Action<string> _status;
     private readonly Action<string> _diagnostic;
+    private readonly Action<MediaActionRequest, DispatchContext, DispatchExecutionResult>? _onExecutionCompleted;
     private readonly Channel<MediaActionRequest> _channel;
     private readonly CancellationTokenSource _cancellation = new();
     private readonly Task _loop;
@@ -17,12 +18,14 @@ internal sealed class MediaActionDispatchWorker : IDisposable
         ILocalMediaActionDispatcher dispatcher,
         Func<DispatchContext> contextProvider,
         Action<string> status,
-        Action<string> diagnostic)
+        Action<string> diagnostic,
+        Action<MediaActionRequest, DispatchContext, DispatchExecutionResult>? onExecutionCompleted = null)
     {
         _dispatcher = dispatcher;
         _contextProvider = contextProvider;
         _status = status;
         _diagnostic = diagnostic;
+        _onExecutionCompleted = onExecutionCompleted;
         _channel = Channel.CreateUnbounded<MediaActionRequest>(new UnboundedChannelOptions
         {
             SingleReader = true,
@@ -57,6 +60,7 @@ internal sealed class MediaActionDispatchWorker : IDisposable
                 var execution = await _dispatcher.DispatchAsync(request, context, _cancellation.Token);
                 _diagnostic(
                     $"{DateTimeOffset.Now:O} | LocalActionDispatch | stage=ExecutionCompleted | source={request.Source} | action={request.Action} | attempted={execution.Attempted} | executed={execution.Executed} | reason={execution.Reason} | result={execution.Result.Message}");
+                _onExecutionCompleted?.Invoke(request, context, execution);
 
                 if (!execution.Executed && execution.Attempted)
                 {

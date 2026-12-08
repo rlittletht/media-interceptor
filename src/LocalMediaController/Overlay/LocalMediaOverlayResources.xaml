@@ -1,0 +1,37 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <SolidColorBrush x:Key="OverlaySurfaceBrush" Color="#D91A1A1A"/>
+    <SolidColorBrush x:Key="OverlayBorderBrush" Color="#2EFFFFFF"/>
+    <SolidColorBrush x:Key="OverlayPrimaryTextBrush" Color="#F2FFFFFF"/>
+    <SolidColorBrush x:Key="OverlaySecondaryTextBrush" Color="#B3FFFFFF"/>
+    <SolidColorBrush x:Key="OverlayProgressTrackBrush" Color="#26FFFFFF"/>
+    <SolidColorBrush x:Key="OverlayProgressFillBrush" Color="#FFF2F2F2"/>
+
+    <Thickness x:Key="OverlayPadding">18,14,18,14</Thickness>
+
+    <Style x:Key="OverlayCaptionTextStyle" TargetType="TextBlock">
+        <Setter Property="FontSize" Value="12"/>
+        <Setter Property="Foreground" Value="{StaticResource OverlaySecondaryTextBrush}"/>
+    </Style>
+
+    <Style x:Key="OverlayPrimaryTextStyle" TargetType="TextBlock">
+        <Setter Property="FontSize" Value="22"/>
+        <Setter Property="FontWeight" Value="SemiBold"/>
+        <Setter Property="Foreground" Value="{StaticResource OverlayPrimaryTextBrush}"/>
+    </Style>
+
+    <Style x:Key="OverlaySecondaryValueTextStyle" TargetType="TextBlock">
+        <Setter Property="FontSize" Value="13"/>
+        <Setter Property="Foreground" Value="{StaticResource OverlaySecondaryTextBrush}"/>
+    </Style>
+
+    <Geometry x:Key="IconVolumeLowGeometry">M2,8 L6,8 L10,4 L10,20 L6,16 L2,16 Z</Geometry>
+    <Geometry x:Key="IconVolumeMediumGeometry">M2,8 L6,8 L10,4 L10,20 L6,16 L2,16 Z M13,9 C14.8,10.6 14.8,13.4 13,15</Geometry>
+    <Geometry x:Key="IconVolumeHighGeometry">M2,8 L6,8 L10,4 L10,20 L6,16 L2,16 Z M13,9 C14.8,10.6 14.8,13.4 13,15 M16,6.5 C19.8,9.3 19.8,14.7 16,17.5</Geometry>
+    <Geometry x:Key="IconVolumeMutedGeometry">M2,8 L6,8 L10,4 L10,20 L6,16 L2,16 Z M13,9 L19,15 M19,9 L13,15</Geometry>
+    <Geometry x:Key="IconPlayGeometry">M4,3 L20,12 L4,21 Z</Geometry>
+    <Geometry x:Key="IconPauseGeometry">M4,3 H10 V21 H4 Z M14,3 H20 V21 H14 Z</Geometry>
+    <Geometry x:Key="IconNextGeometry">M3,4 L14,12 L3,20 Z M15,4 H20 V20 H15 Z</Geometry>
+    <Geometry x:Key="IconPreviousGeometry">M20,4 L9,12 L20,20 Z M4,4 H9 V20 H4 Z</Geometry>
+    <Geometry x:Key="IconStopGeometry">M4,4 H20 V20 H4 Z</Geometry>
+</ResourceDictionary>

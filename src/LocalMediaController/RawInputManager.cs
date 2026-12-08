@@ -353,12 +353,14 @@ internal sealed class RawInputManager : IDisposable
 
                     if (_actionRequest is not null && hasMappedAction)
                     {
+                        var foregroundWindow = RawInputInterop.GetForegroundWindow();
                         _actionRequest(new MediaActionRequest(
                             action,
                             isRelease,
                             MediaCommandSource.RawInput,
                             $"raw:{device.DeviceHandle.ToInt64():X}:{usage.Page:X4}:{usage.Usage:X4}:{hex}",
-                            DateTimeOffset.Now));
+                            DateTimeOffset.Now,
+                            foregroundWindow));
                     }
                 }
             }

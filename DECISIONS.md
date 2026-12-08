@@ -37,5 +37,9 @@
 | Keep automatic lifecycle opt-in and default off | Preserves explicit user control and avoids changing baseline behavior without operator intent | Implemented in Phase 4 |
 | Evaluate lifecycle transitions through Core policy state | Makes schedule/cancel/coalesce behavior deterministic and unit-testable independent of WPF threading and Win32 callback timing | Implemented in Phase 4 |
 | Re-check foreground at timer execution before reinstall | Prevents stale reinstall actions when focus changes before delayed execution | Implemented in Phase 4 |
+| Show local media outcome via dedicated non-activating OSD window | Local actions execute via Core Audio/GSMTC and may not trigger Windows native media indicator; explicit local feedback is required | Implemented |
+| Trigger OSD only for successful executed RawInput dispatch outcomes | Prevents misleading feedback for suppressed/release/rejected/duplicate inputs and preserves policy semantics | Implemented |
+| Position OSD by foreground window handle captured at request time | Keeps monitor selection aligned to action context in multi-monitor RDP scenarios | Implemented |
+| Keep OSD visuals and icon geometries in a separate resource dictionary | Reusable styling and icon assets without coupling visual definitions to presenter logic | Implemented |
 
 Add dated entries for implementation choices, alternatives and evidence. Do not mark hypotheses verified without test results.

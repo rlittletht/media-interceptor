@@ -21,6 +21,7 @@ public partial class MainWindow : Window
     private readonly ILocalMediaPlaybackService _mediaPlaybackService;
     private readonly ILocalMediaActionDispatcher _localActionDispatcher;
     private readonly MediaActionDispatchWorker _dispatchWorker;
+    private readonly LocalMediaOverlayPresenter _overlayPresenter;
     private readonly HookLifecyclePolicyState _hookLifecyclePolicyState = new();
     private DispatcherTimer? _keyboardHookReinstallTimer;
     private DispatcherTimer? _automaticHookReinstallTimer;
@@ -44,11 +45,13 @@ public partial class MainWindow : Window
             _mediaPlaybackService,
             new MediaActionDeduplicator(TimeSpan.FromMilliseconds(250)),
             ParseVolumeStepScalar());
+        _overlayPresenter = new LocalMediaOverlayPresenter(Dispatcher);
         _dispatchWorker = new MediaActionDispatchWorker(
             _localActionDispatcher,
             BuildDispatchContext,
             SetStatus,
-            QueueDispatchDiagnostic);
+            QueueDispatchDiagnostic,
+            HandleDispatchExecutionCompleted);
         ApplyKeyboardHookOptions();
         UpdateDispatchConfigurationSnapshot();
         _batchTimer = new DispatcherTimer
@@ -89,6 +92,106 @@ public partial class MainWindow : Window
         {
             SetStatus($"Registration or initialization error: {exception.Message}");
         }
+    }
+
+    private void HandleDispatchExecutionCompleted(MediaActionRequest request, DispatchContext context, DispatchExecutionResult execution)
+    {
+        if (request.Source != MediaCommandSource.RawInput)
+        {
+            return;
+        }
+
+        if (!execution.Attempted || !execution.Executed)
+        {
+            return;
+        }
+
+        if (!Dispatcher.CheckAccess())
+        {
+            _ = Dispatcher.BeginInvoke(() => HandleDispatchExecutionCompleted(request, context, execution));
+            return;
+        }
+
+        _ = ShowLocalOverlayForExecutedActionAsync(request, execution);
+    }
+
+    private async Task ShowLocalOverlayForExecutedActionAsync(MediaActionRequest request, DispatchExecutionResult execution)
+    {
+        try
+        {
+            if (request.Action is MediaAction.VolumeUp or MediaAction.VolumeDown or MediaAction.Mute)
+            {
+                var state = await _volumeService.GetStateAsync(CancellationToken.None);
+                if (!state.Available)
+                {
+                    QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | LocalOverlay | stage=Skipped | reason=VolumeStateUnavailable | message={state.Message}");
+                    return;
+                }
+
+                var percent = Math.Clamp(state.Scalar * 100f, 0f, 100f);
+                var muteText = state.IsMuted ? "Muted" : "Unmuted";
+                var icon = state.IsMuted
+                    ? OverlayIconKind.VolumeMuted
+                    : percent < 34f
+                        ? OverlayIconKind.VolumeLow
+                        : percent < 67f
+                            ? OverlayIconKind.VolumeMedium
+                            : OverlayIconKind.VolumeHigh;
+
+                _overlayPresenter.Show(
+                    new LocalMediaOverlayDisplay(
+                        "Local volume",
+                        $"{Math.Round(percent)}%",
+                        muteText,
+                        icon,
+                        true,
+                        percent),
+                    request.ForegroundWindowHandle);
+
+                QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | LocalOverlay | stage=Shown | action={request.Action} | targetHwnd=0x{request.ForegroundWindowHandle:X} | volume={Math.Round(percent)} | muted={state.IsMuted}");
+                return;
+            }
+
+            var (primary, secondary, actionIcon) = request.Action switch
+            {
+                MediaAction.Next => ("Next track", execution.Result.Message, OverlayIconKind.Next),
+                MediaAction.Previous => ("Previous track", execution.Result.Message, OverlayIconKind.Previous),
+                MediaAction.PlayPause => BuildPlayPauseOverlay(execution.Result.Message),
+                MediaAction.Stop => ("Stop", execution.Result.Message, OverlayIconKind.Stop),
+                _ => (request.Action.ToString(), execution.Result.Message, OverlayIconKind.Play)
+            };
+
+            _overlayPresenter.Show(
+                new LocalMediaOverlayDisplay(
+                    "Local media",
+                    primary,
+                    secondary,
+                    actionIcon,
+                    false,
+                    0d),
+                request.ForegroundWindowHandle);
+
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | LocalOverlay | stage=Shown | action={request.Action} | targetHwnd=0x{request.ForegroundWindowHandle:X}");
+        }
+        catch (Exception exception)
+        {
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | LocalOverlay | stage=Error | action={request.Action} | message={exception.Message}");
+        }
+    }
+
+    private static (string Primary, string Secondary, OverlayIconKind Icon) BuildPlayPauseOverlay(string message)
+    {
+        if (message.Contains("Paused", StringComparison.OrdinalIgnoreCase))
+        {
+            return ("Paused", message, OverlayIconKind.Pause);
+        }
+
+        if (message.Contains("Playing", StringComparison.OrdinalIgnoreCase))
+        {
+            return ("Playing", message, OverlayIconKind.Play);
+        }
+
+        return ("Play/Pause", message, OverlayIconKind.Play);
     }
 
     private void SetStatus(string status)
@@ -787,7 +890,8 @@ public partial class MainWindow : Window
             false,
             MediaCommandSource.Manual,
             $"manual:{action}:{DateTimeOffset.Now:O}",
-            DateTimeOffset.Now);
+            DateTimeOffset.Now,
+            RawInputInterop.GetForegroundWindow());
 
         var execution = await _localActionDispatcher.DispatchAsync(
             request,
@@ -885,6 +989,7 @@ public partial class MainWindow : Window
         _foregroundEventCallback = null;
 
         _batchTimer.Stop();
+        _overlayPresenter.Dispose();
         _dispatchWorker.Dispose();
         _directHidDiagnostics.Dispose();
         _keyboardHookDiagnostics.Dispose();
