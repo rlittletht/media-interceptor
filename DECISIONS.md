@@ -80,5 +80,10 @@
 | Split WinEvent registration into two independent hooks with explicit baseline validation flags | Manual validation showing zero callback counters indicates registration/delivery must be isolated from integration concerns first | Implemented |
 | Remove `WINEVENT_SKIPOWNPROCESS` during callback-delivery validation | Baseline diagnostics must prove callback entry delivery independent of process-skip filtering | Implemented |
 | Add optional WinEvent monitor-only diagnostic mode | Isolates native callback delivery from eligibility filtering and lifecycle side-effects while keeping dispatcher-thread registration path identical | Implemented |
+| Reuse existing recognized shortcut events to drive command mapping lookup and dispatch | Preserves a single authoritative shortcut capture/suppression pipeline and avoids introducing hook/state-machine drift | Implemented |
+| Keep mapping runtime data as immutable validated snapshot | Enables lock-bounded updates with thread-safe read lookup from hook diagnostic flow | Implemented |
+| Execute mapped commands through background queue + injectable launcher | Prevents blocking hook callbacks and enables deterministic unit testing for launch success/failure paths | Implemented |
+| Persist shortcut mapping rows as serialized original strings in user settings | Preserves user-entered format while allowing startup revalidation and non-destructive recovery from invalid rows | Implemented |
+| Add dedicated `ShortcutCommand` diagnostics source and filter option | Separates command-mapping evidence from low-level hook capture diagnostics for easier investigation | Implemented |
 
 Add dated entries for implementation choices, alternatives and evidence. Do not mark hypotheses verified without test results.

@@ -82,6 +82,43 @@
                 </ScrollViewer>
             </TabItem>
 
+            <TabItem Header="Shortcuts">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <StackPanel Margin="8">
+                        <GroupBox Header="Windows-key shortcut command mappings" Margin="0,0,0,8">
+                            <DockPanel Margin="8,6,8,8">
+                                <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+                                    <Button Content="Add" Width="70" Margin="0,0,8,0" Click="AddShortcutMapping_Click"/>
+                                    <Button Content="Remove selected" Width="120" Margin="0,0,8,0" Click="RemoveShortcutMapping_Click"/>
+                                    <TextBlock Text="Windows key is implicit. Use ^ Ctrl, ! Alt, + Shift, and optional side qualifier (&lt; or &gt;), e.g. ^A, &lt;^!F3, +Numpad1."
+                                               VerticalAlignment="Center"
+                                               TextWrapping="Wrap"/>
+                                </WrapPanel>
+
+                                <DataGrid x:Name="ShortcutMappingsDataGrid"
+                                          AutoGenerateColumns="False"
+                                          CanUserAddRows="False"
+                                          HeadersVisibility="Column"
+                                          IsReadOnly="False"
+                                          RowHeaderWidth="0"
+                                          Height="250"
+                                          CellEditEnding="ShortcutMappingsDataGrid_CellEditEnding">
+                                    <DataGrid.Columns>
+                                        <DataGridTextColumn Header="Shortcut" Binding="{Binding ShortcutText, UpdateSourceTrigger=PropertyChanged}" Width="220"/>
+                                        <DataGridTextColumn Header="Command" Binding="{Binding CommandText, UpdateSourceTrigger=PropertyChanged}" Width="*"/>
+                                    </DataGrid.Columns>
+                                </DataGrid>
+                            </DockPanel>
+                        </GroupBox>
+
+                        <TextBlock x:Name="ShortcutMappingsValidationStatusText"
+                                   Foreground="#B00020"
+                                   FontFamily="Consolas"
+                                   TextWrapping="Wrap"/>
+                    </StackPanel>
+                </ScrollViewer>
+            </TabItem>
+
             <TabItem Header="Commands">
                 <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                     <StackPanel Margin="8">
@@ -234,6 +271,7 @@
                             <ComboBoxItem Content="HookLifecycle"/>
                             <ComboBoxItem Content="InterceptionEligibility"/>
                             <ComboBoxItem Content="ShortcutCapture"/>
+                            <ComboBoxItem Content="ShortcutCommand"/>
                             <ComboBoxItem Content="LocalActionDispatch"/>
                             <ComboBoxItem Content="LocalOverlay"/>
                             <ComboBoxItem Content="Gsmtc"/>

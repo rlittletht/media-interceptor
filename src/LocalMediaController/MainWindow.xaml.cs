@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Collections.ObjectModel;
 using System.Configuration;
 using System.Diagnostics;
 using System.IO;
@@ -14,6 +15,12 @@ namespace LocalMediaController;
 
 public partial class MainWindow : Window
 {
+    private sealed class ShortcutMappingRow
+    {
+        public string ShortcutText { get; set; } = string.Empty;
+        public string CommandText { get; set; } = string.Empty;
+    }
+
     private sealed record AppWindowCandidate(
         IntPtr Handle,
         string Title,
@@ -45,6 +52,7 @@ public partial class MainWindow : Window
     private readonly IPandoraHotKeyPlaybackBackend _pandoraPlaybackBackend;
     private readonly ILocalMediaActionDispatcher _localActionDispatcher;
     private readonly MediaActionDispatchWorker _dispatchWorker;
+    private readonly ShortcutCommandDispatcher _shortcutCommandDispatcher;
     private readonly LocalMediaOverlayPresenter _overlayPresenter;
     private readonly HookLifecyclePolicyState _hookLifecyclePolicyState = new();
     private readonly RdpWindowStateMonitor _rdpWindowStateMonitor = new();
@@ -100,6 +108,9 @@ public partial class MainWindow : Window
     private SyntheticMediaEventHandlingMode _syntheticHandlingMode = SyntheticMediaEventHandlingMode.ApplyNormalSuppressionPolicy;
     private readonly SyntheticMediaMarker _syntheticMediaMarker = SyntheticMediaDiagnostics.CreateMarker(Environment.ProcessId);
     private WindowsShortcutCaptureSnapshot _shortcutCaptureSnapshot = new(ShortcutCaptureState.Idle, "(none)", "(none)", 0, null);
+    private readonly object _shortcutMappingGate = new();
+    private ShortcutMappingSnapshot _shortcutMappings = ShortcutMappingSnapshot.Empty;
+    private readonly ObservableCollection<ShortcutMappingRow> _shortcutMappingRows = [];
     private static readonly HashSet<string> ExcludedWindowProcesses = new(StringComparer.OrdinalIgnoreCase)
     {
         "msrdc",
@@ -206,6 +217,7 @@ public partial class MainWindow : Window
     {
         _initializingUi = true;
         InitializeComponent();
+        ShortcutMappingsDataGrid.ItemsSource = _shortcutMappingRows;
         LoadUserSettings();
         _periodicEligibilityController = new PeriodicEligibilityEvaluationController(StartPeriodicEligibilityEvaluation, StopPeriodicEligibilityEvaluation);
         _keyboardHookDiagnostics = new KeyboardHookDiagnostics(SetStatus, AddKeyboardHookDiagnostic, AddKeyboardHookLifecycleLog);
@@ -232,6 +244,7 @@ public partial class MainWindow : Window
             SetStatus,
             QueueDispatchDiagnostic,
             HandleDispatchExecutionCompleted);
+        _shortcutCommandDispatcher = new ShortcutCommandDispatcher(new DefaultShortcutProcessLauncher(), QueueDispatchDiagnostic);
         ApplyKeyboardHookOptions();
         UpdateDispatchConfigurationSnapshot();
         _batchTimer = new DispatcherTimer
@@ -251,6 +264,7 @@ public partial class MainWindow : Window
         _winEventValidationMonitorOnlyEnabled = WinEventValidationMonitorOnlyCheckBox.IsChecked == true;
         UpdateHotKeyPreview();
         UpdateShortcutCaptureStatusUi();
+        RevalidateShortcutMappingsAndApply("Startup");
 
         if (EnableAutomaticHookManagementCheckBox.IsChecked == true)
         {
@@ -748,7 +762,102 @@ public partial class MainWindow : Window
         if (diagnostic.RecognizedShortcut is not null)
         {
             QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCapture | stage=Recognized | shortcut={diagnostic.RecognizedShortcut} | count={diagnostic.ShortcutRecognitionCount}");
+            TryDispatchShortcutCommand(diagnostic);
         }
+    }
+
+    private void TryDispatchShortcutCommand(KeyboardHookDiagnostics.HookDiagnosticEvent diagnostic)
+    {
+        var recognizedShortcut = diagnostic.RecognizedShortcut;
+        if (recognizedShortcut is null)
+        {
+            return;
+        }
+
+        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=Recognized | shortcut={recognizedShortcut} | modifiers={diagnostic.ModifierState}");
+
+        if (!ShortcutRecognizer.TryGetPrimaryVirtualKey(recognizedShortcut, out var primaryVirtualKey))
+        {
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=Skipped | reason=PrimaryKeyParseFailed | shortcut={recognizedShortcut}");
+            return;
+        }
+
+        if (!ShortcutRecognizer.TryCreatePhysicalState(diagnostic.ModifierState, out var modifierState))
+        {
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=Skipped | reason=ModifierStateParseFailed | modifiers={diagnostic.ModifierState}");
+            return;
+        }
+
+        ShortcutMapping? mapping;
+        lock (_shortcutMappingGate)
+        {
+            mapping = _shortcutMappings.FindMatch(primaryVirtualKey, modifierState);
+        }
+
+        if (mapping is null)
+        {
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=NoMatch | shortcut={recognizedShortcut}");
+            return;
+        }
+
+        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=Matched | shortcut={recognizedShortcut} | row={mapping.RowIndex + 1} | command={mapping.CommandText}");
+        if (!_shortcutCommandDispatcher.TryQueue(recognizedShortcut, mapping.CommandText))
+        {
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=QueueFailed | shortcut={recognizedShortcut} | row={mapping.RowIndex + 1}");
+        }
+    }
+
+    private void SetShortcutMappings(ShortcutMappingSnapshot snapshot, string source)
+    {
+        lock (_shortcutMappingGate)
+        {
+            _shortcutMappings = snapshot;
+        }
+
+        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=MappingsUpdated | source={source} | count={snapshot.Mappings.Length}");
+    }
+
+    private void AddShortcutMapping_Click(object sender, RoutedEventArgs e)
+    {
+        _shortcutMappingRows.Add(new ShortcutMappingRow());
+        ShortcutMappingsDataGrid.SelectedIndex = _shortcutMappingRows.Count - 1;
+        RevalidateShortcutMappingsAndApply("RowAdded");
+    }
+
+    private void RemoveShortcutMapping_Click(object sender, RoutedEventArgs e)
+    {
+        if (ShortcutMappingsDataGrid.SelectedItem is ShortcutMappingRow row)
+        {
+            _shortcutMappingRows.Remove(row);
+            RevalidateShortcutMappingsAndApply("RowRemoved");
+        }
+    }
+
+    private void ShortcutMappingsDataGrid_CellEditEnding(object? sender, System.Windows.Controls.DataGridCellEditEndingEventArgs e)
+    {
+        Dispatcher.BeginInvoke(() => RevalidateShortcutMappingsAndApply("RowEdited"), DispatcherPriority.Background);
+    }
+
+    private void RevalidateShortcutMappingsAndApply(string source)
+    {
+        var drafts = _shortcutMappingRows
+            .Select((row, index) => new ShortcutMappingDraft(index, row.ShortcutText, row.CommandText))
+            .ToArray();
+
+        var validation = ShortcutMappingValidator.Validate(drafts);
+        if (validation.IsValid)
+        {
+            SetShortcutMappings(new ShortcutMappingSnapshot(validation.ValidMappings), source);
+            ShortcutMappingsValidationStatusText.Text = $"Mappings valid: {validation.ValidMappings.Length}";
+            return;
+        }
+
+        SetShortcutMappings(ShortcutMappingSnapshot.Empty, $"{source}:Invalid");
+        var errors = validation.Errors
+            .OrderBy(error => error.RowIndex)
+            .Select(error => $"Row {error.RowIndex + 1}: {error.Message}");
+        ShortcutMappingsValidationStatusText.Text = string.Join(Environment.NewLine, errors);
+        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=ValidationFailed | source={source} | errors={validation.Errors.Length}");
     }
 
     private bool IsShortcutCaptureEligible()
@@ -2900,6 +3009,7 @@ public partial class MainWindow : Window
         }
         _overlayPresenter.Dispose();
         _dispatchWorker.Dispose();
+        _shortcutCommandDispatcher.Dispose();
         _directHidDiagnostics.Dispose();
         _keyboardHookDiagnostics.Dispose();
         _keyboardHookDiagnostics.ShortcutCaptureSnapshotChanged -= HandleShortcutCaptureSnapshotChanged;
@@ -3000,6 +3110,17 @@ public partial class MainWindow : Window
             EnablePeriodicEligibilityEvaluationCheckBox.IsChecked = Properties.Settings.Default.EnablePeriodicEligibilityEvaluation;
             LogPeriodicEligibilityEvaluationsCheckBox.IsChecked = Properties.Settings.Default.LogPeriodicEligibilityEvaluations;
             _logPeriodicEligibilityEvaluationsEnabled = LogPeriodicEligibilityEvaluationsCheckBox.IsChecked == true;
+
+            _shortcutMappingRows.Clear();
+            var loadedRows = ShortcutMappingPersistence.Deserialize(Properties.Settings.Default.ShortcutCommandMappings);
+            foreach (var row in loadedRows)
+            {
+                _shortcutMappingRows.Add(new ShortcutMappingRow
+                {
+                    ShortcutText = row.ShortcutText,
+                    CommandText = row.CommandText
+                });
+            }
         }
         catch (ConfigurationErrorsException exception)
         {
@@ -3009,6 +3130,21 @@ public partial class MainWindow : Window
             EnablePeriodicEligibilityEvaluationCheckBox.IsChecked = false;
             LogPeriodicEligibilityEvaluationsCheckBox.IsChecked = false;
             _logPeriodicEligibilityEvaluationsEnabled = false;
+            _shortcutMappingRows.Clear();
+        }
+    }
+
+    private void PersistShortcutMappingsSetting()
+    {
+        try
+        {
+            var serialized = ShortcutMappingPersistence.Serialize(_shortcutMappingRows.Select((row, index) => new ShortcutMappingDraft(index, row.ShortcutText, row.CommandText)));
+            Properties.Settings.Default.ShortcutCommandMappings = serialized;
+            Properties.Settings.Default.Save();
+        }
+        catch (ConfigurationErrorsException exception)
+        {
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | Settings | stage=SaveFailed | key=ShortcutCommandMappings | error={exception.Message}");
         }
     }
 

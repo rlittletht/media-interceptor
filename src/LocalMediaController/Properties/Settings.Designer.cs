@@ -80,6 +80,21 @@ namespace LocalMediaController.Properties
                 this["LogPeriodicEligibilityEvaluations"] = value;
             }
         }
+
+        [global::System.Configuration.UserScopedSettingAttribute()]
+        [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
+        [global::System.Configuration.DefaultSettingValueAttribute("")]
+        public string ShortcutCommandMappings
+        {
+            get
+            {
+                return ((string)(this["ShortcutCommandMappings"]));
+            }
+            set
+            {
+                this["ShortcutCommandMappings"] = value;
+            }
+        }
     }
 }
 #pragma warning restore

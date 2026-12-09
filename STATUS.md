@@ -1,6 +1,6 @@
 # Status
 
-Current phase: **Phase 4 diagnostics hardening + automatic hook lifecycle reliability investigation**.
+Current phase: **Phase 5 shortcut command mappings + Phase 4 lifecycle reliability validation**.
 
 ## Current implemented functionality
 - WPF/.NET 10 local diagnostic application with Raw Input registration and bounded diagnostics.
@@ -35,6 +35,15 @@ Current phase: **Phase 4 diagnostics hardening + automatic hook lifecycle reliab
   - Commands,
   - Media sessions and commands,
   - Diagnostics.
+- Configurable shortcut command mappings:
+  - new `Shortcuts` tab (immediately after `Settings`) with editable `Shortcut`/`Command` grid,
+  - row add/remove controls and validation feedback,
+  - AutoHotkey-subset parser (`^`, `!`, `+`, optional `<`/`>` side qualifiers; Windows key implicit),
+  - overlap/conflict validation before activation,
+  - immutable validated mapping snapshot used by existing recognized shortcut events,
+  - asynchronous background command dispatch via injectable launcher,
+  - persisted mapping rows in user settings.
+- New `ShortcutCommand` diagnostics for recognition/matching/queue/launch outcomes.
 
 ## User-confirmed manual findings
 - Local media and volume control functionality was working before Windows shortcut capture development began.
@@ -91,9 +100,9 @@ Current phase: **Phase 4 diagnostics hardening + automatic hook lifecycle reliab
 - Are remaining misses predominantly notification-loss, notification-ordering, or still-uncovered state-settling timing edge cases?
 
 ## Latest automated results
+- `dotnet build src\LocalMediaController.Core\LocalMediaController.Core.csproj -c Debug` — **passed**.
 - `dotnet build LocalMediaController.slnx -c Debug` — **passed**.
-- `dotnet build LocalMediaController.slnx -c Debug` — **passed**.
-- `run_tests` (`Project=LocalMediaController.Tests`) — **passed** (176 total, 176 passed, 0 failed).
+- `run_tests` (`Project=LocalMediaController.Tests`) — **passed** (189 total, 189 passed, 0 failed).
 
 Automated success does **not** imply manual RDP behavior is fully validated.
 
@@ -107,10 +116,11 @@ Automated success does **not** imply manual RDP behavior is fully validated.
    - automatic reinstall schedule/cancel/defer/start/complete.
 3. If native notifications are absent or filtered, confirm periodic evaluation detects transition and drives same lifecycle path.
 4. Compare successful manual reinstall run versus automatic run using request/generation/correlation fields.
-5. Update DECISIONS/HISTORY with validated environment-specific event behavior.
+5. Add shortcut mappings in `Shortcuts` tab and verify recognized shortcuts queue and launch intended local commands.
+6. Confirm validation behavior for unsupported syntax/conflicts and verify invalid mappings do not execute.
+7. Update DECISIONS/HISTORY with validated environment-specific event behavior.
 
 ## Remaining development phases
-- **Phase 5**: shortcut/media mappings and configuration persistence (not started).
 - **Phase 6**: tray/startup packaging and lifecycle hardening (not started).
 
 ## Historical record

@@ -87,6 +87,26 @@ Only after user approval. Evaluate WH_KEYBOARD_LL for observed media VKs, narrow
   - no synthetic reinjection,
   - no final mapping/configuration UI.
 
+## Phase 5 — shortcut command mappings (current)
+- Add a `Shortcuts` tab immediately after `Settings` with a standard editable mapping grid (`Shortcut`, `Command`) and add/remove row controls.
+- Keep Windows key implicit for all mappings; parse an AutoHotkey-compatible subset for modifiers and primary key:
+  - modifiers: `^` (Ctrl), `!` (Alt), `+` (Shift), optional side qualifiers `<` and `>`.
+  - primary key examples: letters/digits, function keys, arrows/navigation keys, numpad keys.
+- Reject unsupported syntax explicitly (for example `#`, `*`, `~`, `$`, `&`, and hotstring/`::` patterns).
+- Validate mappings before activation:
+  - both `Shortcut` and `Command` are required,
+  - parser errors surface in UI,
+  - overlapping/conflicting mappings are rejected.
+- Runtime matching must reuse existing recognized shortcut events from the current `WH_KEYBOARD_LL` capture pipeline. Do not add a second keyboard hook or a second recognition state machine.
+- Maintain a thread-safe immutable snapshot of validated mappings for non-blocking lookup from recognized shortcut diagnostics.
+- Execute mapped commands asynchronously outside hook callbacks:
+  - queue launch requests and process them on background worker execution,
+  - support quoted executable paths and argument tails,
+  - use `ProcessStartInfo` with `UseShellExecute=false`,
+  - fail closed on parse/start failures and log errors.
+- Persist mapping rows with existing user settings infrastructure using original user-entered strings.
+- Add diagnostic source `ShortcutCommand` with stages for recognized, matched, queued, attempted, launch succeeded, launch failed, and validation failures.
+
 ### Phase 4 automatic hook management extension (current)
 - Reuse existing delayed automatic hook reinstall infrastructure for hook-order-sensitive shortcut capture scenarios.
 - Auto-reinstall scheduling must occur when hook demand is enabled and full-screen RDP eligibility is true, including:
