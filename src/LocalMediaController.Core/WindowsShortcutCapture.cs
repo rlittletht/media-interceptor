@@ -46,7 +46,12 @@ public readonly record struct WindowsShortcutCaptureSnapshot(
     string ModifierState,
     string SuppressedKeys,
     long RecognitionCount,
-    string? LastRecognizedShortcut);
+    string? LastRecognizedShortcut)
+{
+    public bool HasSuppressedKeys => !string.Equals(SuppressedKeys, "(none)", StringComparison.Ordinal);
+
+    public bool IsCaptureActiveOrDraining => State is ShortcutCaptureState.Capturing or ShortcutCaptureState.Draining || HasSuppressedKeys;
+}
 
 public sealed class WindowsShortcutCaptureStateMachine
 {

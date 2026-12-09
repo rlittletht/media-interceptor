@@ -58,10 +58,22 @@ internal sealed class KeyboardHookDiagnostics : IDisposable
 
     public event Action<WindowsShortcutCaptureSnapshot>? ShortcutCaptureSnapshotChanged;
 
+    public WindowsShortcutCaptureSnapshot CurrentShortcutCaptureSnapshot
+    {
+        get
+        {
+            lock (_shortcutGate)
+            {
+                return _shortcutCapture.Snapshot;
+            }
+        }
+    }
+
     public void Enable()
     {
         if (IsEnabled)
         {
+            _lifecycleLog($"{DateTimeOffset.Now:O} | KeyboardHookLifecycle | stage=InstallSkipped | reason=AlreadyEnabled");
             return;
         }
 
@@ -70,18 +82,20 @@ internal sealed class KeyboardHookDiagnostics : IDisposable
             _shortcutCapture.Reset();
         }
 
+        _lifecycleLog($"{DateTimeOffset.Now:O} | KeyboardHookLifecycle | stage=InstallRequested | mode=DirectEnable");
         _callback = HookProc;
         var moduleHandle = RawInputInterop.GetModuleHandle(null);
+        _lifecycleLog($"{DateTimeOffset.Now:O} | KeyboardHookLifecycle | stage=SetWindowsHookExCalled | hmod=0x{moduleHandle.ToInt64():X} | thread=0");
         _hookHandle = RawInputInterop.SetWindowsHookEx(RawInputInterop.WH_KEYBOARD_LL, _callback, moduleHandle, 0);
         if (_hookHandle == IntPtr.Zero)
         {
             _callback = null;
             var error = Marshal.GetLastPInvokeError();
-            _lifecycleLog($"{DateTimeOffset.Now:O} | KeyboardHookLifecycle | install failed | hmod=0x{moduleHandle.ToInt64():X} | hhook=0x0 | win32=0x{error:X8}");
+            _lifecycleLog($"{DateTimeOffset.Now:O} | KeyboardHookLifecycle | stage=InstallFailed | hmod=0x{moduleHandle.ToInt64():X} | hhook=0x0 | win32=0x{error:X8}");
             throw new Win32Exception(error, $"SetWindowsHookEx(WH_KEYBOARD_LL) failed with Win32 error {error}");
         }
 
-        _lifecycleLog($"{DateTimeOffset.Now:O} | KeyboardHookLifecycle | installed | hmod=0x{moduleHandle.ToInt64():X} | hhook=0x{_hookHandle.ToInt64():X}");
+        _lifecycleLog($"{DateTimeOffset.Now:O} | KeyboardHookLifecycle | stage=InstallSucceeded | hmod=0x{moduleHandle.ToInt64():X} | hhook=0x{_hookHandle.ToInt64():X}");
         _status($"KeyboardHook enabled (WH_KEYBOARD_LL); hmod=0x{moduleHandle.ToInt64():X}; hhook=0x{_hookHandle.ToInt64():X}");
     }
 
@@ -95,17 +109,20 @@ internal sealed class KeyboardHookDiagnostics : IDisposable
             }
 
             _callback = null;
+            _lifecycleLog($"{DateTimeOffset.Now:O} | KeyboardHookLifecycle | stage=UninstallSkipped | reason=AlreadyDisabled");
             return;
         }
 
         var handle = _hookHandle;
+        _lifecycleLog($"{DateTimeOffset.Now:O} | KeyboardHookLifecycle | stage=UninstallRequested | hhook=0x{handle.ToInt64():X}");
         _hookHandle = IntPtr.Zero;
         _callback = null;
 
+        _lifecycleLog($"{DateTimeOffset.Now:O} | KeyboardHookLifecycle | stage=UnhookWindowsHookExCalled | hhook=0x{handle.ToInt64():X}");
         if (!RawInputInterop.UnhookWindowsHookEx(handle))
         {
             var error = Marshal.GetLastPInvokeError();
-            _lifecycleLog($"{DateTimeOffset.Now:O} | KeyboardHookLifecycle | uninstall failed | hhook=0x{handle.ToInt64():X} | win32=0x{error:X8}");
+            _lifecycleLog($"{DateTimeOffset.Now:O} | KeyboardHookLifecycle | stage=UninstallFailed | hhook=0x{handle.ToInt64():X} | win32=0x{error:X8}");
             throw new Win32Exception(error, $"UnhookWindowsHookEx failed with Win32 error {error}");
         }
 
@@ -121,12 +138,13 @@ internal sealed class KeyboardHookDiagnostics : IDisposable
 
         ShortcutCaptureSnapshotChanged?.Invoke(_shortcutCapture.Snapshot);
 
-        _lifecycleLog($"{DateTimeOffset.Now:O} | KeyboardHookLifecycle | uninstalled | hhook=0x{handle.ToInt64():X}");
+        _lifecycleLog($"{DateTimeOffset.Now:O} | KeyboardHookLifecycle | stage=UninstallSucceeded | hhook=0x{handle.ToInt64():X}");
         _status("KeyboardHook disabled");
     }
 
     public void Reinstall()
     {
+        _lifecycleLog($"{DateTimeOffset.Now:O} | KeyboardHookLifecycle | stage=ReinstallRequested");
         Disable();
         Enable();
     }

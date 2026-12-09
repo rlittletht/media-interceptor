@@ -285,6 +285,35 @@ public sealed class WindowsShortcutCaptureStateMachineTests
         Assert.Equal(ShortcutCaptureState.Idle, mediaDown.StateAfter);
     }
 
+    [Fact]
+    public void SnapshotReportsActiveCaptureAndSuppressedKeys()
+    {
+        var machine = new WindowsShortcutCaptureStateMachine();
+
+        _ = ProcessDown(machine, 0x5B);
+        _ = ProcessDown(machine, 0x45);
+        var snapshot = machine.Snapshot;
+
+        Assert.True(snapshot.HasSuppressedKeys);
+        Assert.True(snapshot.IsCaptureActiveOrDraining);
+    }
+
+    [Fact]
+    public void SnapshotClearsActiveFlagsAfterSuppressedReleasesDrain()
+    {
+        var machine = new WindowsShortcutCaptureStateMachine();
+
+        _ = ProcessDown(machine, 0x5B);
+        _ = ProcessDown(machine, 0x45);
+        _ = ProcessUp(machine, 0x45);
+        _ = ProcessUp(machine, 0x5B);
+
+        var snapshot = machine.Snapshot;
+        Assert.False(snapshot.HasSuppressedKeys);
+        Assert.False(snapshot.IsCaptureActiveOrDraining);
+        Assert.Equal(ShortcutCaptureState.Idle, snapshot.State);
+    }
+
     private static WindowsShortcutCaptureResult ProcessDown(
         WindowsShortcutCaptureStateMachine machine,
         uint vk,

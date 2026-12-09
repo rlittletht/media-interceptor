@@ -87,6 +87,34 @@ Only after user approval. Evaluate WH_KEYBOARD_LL for observed media VKs, narrow
   - no synthetic reinjection,
   - no final mapping/configuration UI.
 
+### Phase 4 automatic hook management extension (current)
+- Reuse existing delayed automatic hook reinstall infrastructure for hook-order-sensitive shortcut capture scenarios.
+- Auto-reinstall scheduling must occur when hook demand is enabled and full-screen RDP eligibility is true, including:
+  - foreground transition to an eligible full-screen RDP window,
+  - eligible full-screen transition on same foreground root HWND,
+  - foreground eligible root HWND recreation/change,
+  - enabling shortcut capture or media suppression demand while already eligible.
+- Hook demand is defined as (`Suppress Media Keys` enabled) OR (`Capture Windows Key Shortcuts` enabled).
+- Before executing a scheduled reinstall:
+  - revalidate current foreground/root identity,
+  - revalidate full-screen eligibility,
+  - revalidate keyboard hook enabled state.
+- Coalesce redundant requests and cancel obsolete pending requests.
+- Defer reinstall while shortcut capture is active/draining or suppressed key releases remain outstanding, then reschedule using existing delay.
+- Do not add periodic reinstall timers.
+- Keep reinstall on existing hook-owning UI/dispatcher thread without changing foreground focus.
+- Supplement WinEvent-driven detection with lightweight periodic eligibility evaluation (default 250ms) reusing the same foreground snapshot/full-screen classifier and transition dedupe state.
+- Do not trigger reinstall on polling cadence alone; only meaningful eligibility/lifecycle policy transitions may schedule or cancel pending reinstall requests.
+- Add opt-in verbose window-event diagnostics (default off) that logs received foreground/location notifications before app-level filtering with accept/ignore reason metadata.
+
+### Phase 4 diagnostic event log restoration (current)
+- The chronological scrolling diagnostic log must remain a first-class UI surface alongside hook/shortcut status panels.
+- Preserve bounded retained event history and batched UI updates.
+- Display pause/resume must affect UI updates only; event collection and retention continue while paused.
+- Filtering (text/source/severity/media/keyboard visibility) must affect display only and must not drop retained entries.
+- Provide controls for: clear log, copy selected displayed entries, copy all displayed entries, copy all retained entries, and save retained entries to text file.
+- Diagnostic filtering must never affect interception behavior, shortcut recognition, lifecycle scheduling, or media dispatch execution.
+
 ## Phase 5 — mappings and configuration
 Map device identity plus observed input signature to local action. Support enable/disable, volume step, repeat behavior and optional target media session. Persist versioned JSON under LocalApplicationData/LocalMediaController with safe defaults and atomic replacement. Device handles are transient; use device path and available identifiers, support remapping after reconnect. Provide a learn-input mode with explicit consent. Avoid storing ordinary keyboard events.
 
