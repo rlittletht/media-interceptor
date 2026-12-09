@@ -74,5 +74,6 @@
 | Add opt-in verbose WinEvent diagnostics before event filtering (default off) | Full-screen transition issues may come from notification source/ID/HWND mismatch; pre-filter visibility is needed without permanent log noise | Implemented |
 | Add periodic (250ms) eligibility evaluation fallback reusing existing snapshot/classifier | Native notifications can be missed, filtered, or arrive before state settles; periodic evaluation closes transition-detection gaps without periodic reinstalling | Implemented |
 | Evaluate lifecycle policy on all eligibility transitions when automatic management is enabled | Pending reinstall requests must be canceled on non-RDP/ineligible exits even when transition source is not foreground-root change | Implemented |
+| Keep periodic eligibility evaluation as an opt-in persisted diagnostic toggle (default off) | Event-driven foreground/location notifications remain primary; periodic fallback should be available for troubleshooting missed transitions without always-on polling | Implemented |
 
 Add dated entries for implementation choices, alternatives and evidence. Do not mark hypotheses verified without test results.

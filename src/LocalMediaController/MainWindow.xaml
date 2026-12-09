@@ -44,6 +44,13 @@
             <CheckBox x:Name="DirectHidEnabledCheckBox" Content="Enable DirectHid" IsChecked="False" Margin="0,0,16,0" Checked="DirectHidEnabledChanged" Unchecked="DirectHidEnabledChanged"/>
             <CheckBox x:Name="MediaOnlyCheckBox" Content="Media-only display" IsChecked="True" Margin="0,0,16,0" Checked="DiagnosticFilterToggleChanged" Unchecked="DiagnosticFilterToggleChanged"/>
             <CheckBox x:Name="KeyboardCheckBox" Content="Enable ordinary keyboard diagnostics" IsChecked="False" Margin="0,0,16,0" Checked="DiagnosticFilterToggleChanged" Unchecked="DiagnosticFilterToggleChanged"/>
+            <CheckBox x:Name="EnablePeriodicEligibilityEvaluationCheckBox"
+                      Content="Enable Periodic Eligibility Evaluation"
+                      IsChecked="False"
+                      Margin="0,0,16,0"
+                      ToolTip="Supplements native foreground/location window events and can help when full-screen transitions are not detected automatically."
+                      Checked="PeriodicEligibilityEvaluationChanged"
+                      Unchecked="PeriodicEligibilityEvaluationChanged"/>
         </WrapPanel>
 
         <WrapPanel Grid.Row="2" Margin="0,0,0,8">

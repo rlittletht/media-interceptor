@@ -50,6 +50,21 @@ namespace LocalMediaController.Properties
                 this["CaptureWindowsKeyShortcuts"] = value;
             }
         }
+
+        [global::System.Configuration.UserScopedSettingAttribute()]
+        [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
+        [global::System.Configuration.DefaultSettingValueAttribute("False")]
+        public bool EnablePeriodicEligibilityEvaluation
+        {
+            get
+            {
+                return ((bool)(this["EnablePeriodicEligibilityEvaluation"]));
+            }
+            set
+            {
+                this["EnablePeriodicEligibilityEvaluation"] = value;
+            }
+        }
     }
 }
 #pragma warning restore

@@ -20,12 +20,13 @@ Current phase: **Phase 4 diagnostics hardening + automatic hook lifecycle reliab
 - Automatic hook lifecycle management with delayed schedule/cancel/coalesce/deferral logic.
 - Transition monitoring hardening:
   - foreground + location WinEvent monitoring,
-  - periodic eligibility fallback evaluation (250ms) reusing existing snapshot/classifier,
+	- optional periodic eligibility fallback evaluation (250ms, default off) reusing existing snapshot/classifier,
   - eligibility transition dedupe state,
   - policy evaluation on transition updates for both scheduling and pending-cancel outcomes.
 - Restored chronological diagnostic event log with retained history, batched display updates, filtering, copy/save controls, pause/resume display, and auto-scroll toggle.
 - Opt-in verbose window-event diagnostics (default off) including pre-filter notification metadata and ignore reasons.
 - Extended hook diagnostics status with transition timing/source and notification/evaluation counters.
+- Diagnostic toggle `Enable Periodic Eligibility Evaluation` now persists and starts/stops timer immediately when changed.
 
 ## User-confirmed manual findings
 - Local media and volume control functionality was working before Windows shortcut capture development began.
@@ -44,7 +45,7 @@ Current phase: **Phase 4 diagnostics hardening + automatic hook lifecycle reliab
 
 ## Implemented but awaiting manual validation
 - Verbose window-event diagnostics toggle and pre-filter callback logging with accepted/ignored reasons.
-- Periodic eligibility fallback (250ms) integrated with existing transition/lifecycle path.
+- Optional periodic eligibility fallback (250ms) integrated with existing transition/lifecycle path; event-driven monitoring remains active when disabled.
 - Eligibility transition diagnostics now include previous/current process/HWND/full-screen/eligibility and transition source.
 - Status panel fields for:
   - current foreground HWND/process,
@@ -66,7 +67,7 @@ Current phase: **Phase 4 diagnostics hardening + automatic hook lifecycle reliab
 
 ## Latest automated results
 - `dotnet build LocalMediaController.slnx -c Debug` — **passed**.
-- `dotnet test LocalMediaController.slnx -c Debug` — **passed** (159 total, 159 passed, 0 failed).
+- `run_tests` (`Project=LocalMediaController.Tests`) — **passed** (172 total, 172 passed, 0 failed).
 
 Automated success does **not** imply manual RDP behavior is fully validated.
 

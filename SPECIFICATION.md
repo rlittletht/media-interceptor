@@ -103,7 +103,8 @@ Only after user approval. Evaluate WH_KEYBOARD_LL for observed media VKs, narrow
 - Defer reinstall while shortcut capture is active/draining or suppressed key releases remain outstanding, then reschedule using existing delay.
 - Do not add periodic reinstall timers.
 - Keep reinstall on existing hook-owning UI/dispatcher thread without changing foreground focus.
-- Supplement WinEvent-driven detection with lightweight periodic eligibility evaluation (default 250ms) reusing the same foreground snapshot/full-screen classifier and transition dedupe state.
+- Supplement WinEvent-driven detection with optional lightweight periodic eligibility evaluation (250ms) reusing the same foreground snapshot/full-screen classifier and transition dedupe state.
+- Keep periodic eligibility evaluation disabled by default and expose it as a diagnostic toggle (`Enable Periodic Eligibility Evaluation`) with persisted user setting.
 - Do not trigger reinstall on polling cadence alone; only meaningful eligibility/lifecycle policy transitions may schedule or cancel pending reinstall requests.
 - Add opt-in verbose window-event diagnostics (default off) that logs received foreground/location notifications before app-level filtering with accept/ignore reason metadata.
 

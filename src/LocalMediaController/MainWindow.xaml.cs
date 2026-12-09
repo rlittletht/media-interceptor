@@ -48,6 +48,7 @@ public partial class MainWindow : Window
     private readonly LocalMediaOverlayPresenter _overlayPresenter;
     private readonly HookLifecyclePolicyState _hookLifecyclePolicyState = new();
     private readonly RdpWindowStateMonitor _rdpWindowStateMonitor = new();
+    private readonly PeriodicEligibilityEvaluationController _periodicEligibilityController;
     private DispatcherTimer? _keyboardHookReinstallTimer;
     private DispatcherTimer? _automaticHookReinstallTimer;
     private DispatcherTimer? _periodicEligibilityTimer;
@@ -127,6 +128,30 @@ public partial class MainWindow : Window
             : "Verbose window event diagnostics disabled");
     }
 
+    private void PeriodicEligibilityEvaluationChanged(object sender, RoutedEventArgs e)
+    {
+        if (_initializingUi)
+        {
+            return;
+        }
+
+        var enabled = EnablePeriodicEligibilityEvaluationCheckBox.IsChecked == true;
+        if (enabled)
+        {
+            StartPeriodicEligibilityEvaluation();
+        }
+        else
+        {
+            StopPeriodicEligibilityEvaluation();
+        }
+
+        PersistPeriodicEligibilitySetting();
+        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | HookLifecycle | stage=PeriodicEligibilityEvaluationChanged | enabled={enabled}");
+        SetStatus(enabled
+            ? "Periodic eligibility evaluation enabled"
+            : "Periodic eligibility evaluation disabled");
+    }
+
     private void SetLastRdpSnapshot(RdpInterceptionSnapshot snapshot)
     {
         lock (_rdpSnapshotGate)
@@ -140,6 +165,7 @@ public partial class MainWindow : Window
         _initializingUi = true;
         InitializeComponent();
         LoadUserSettings();
+        _periodicEligibilityController = new PeriodicEligibilityEvaluationController(StartPeriodicEligibilityEvaluation, StopPeriodicEligibilityEvaluation);
         _keyboardHookDiagnostics = new KeyboardHookDiagnostics(SetStatus, AddKeyboardHookDiagnostic, AddKeyboardHookLifecycleLog);
         _keyboardHookDiagnostics.ShortcutCaptureSnapshotChanged += HandleShortcutCaptureSnapshotChanged;
         _directHidDiagnostics = new DirectHidDiagnostics(SetStatus, AddDirectHidDiagnostic);
@@ -172,7 +198,8 @@ public partial class MainWindow : Window
         };
         _batchTimer.Tick += BatchTimer_Tick;
         _batchTimer.Start();
-        StartPeriodicEligibilityEvaluation();
+        _periodicEligibilityController.Initialize(EnablePeriodicEligibilityEvaluationCheckBox.IsChecked == true);
+
         RefreshRdpInterceptionSnapshot("Startup");
         RefreshDirectHidDevices();
         _ = RefreshVolumeStateAsync();
@@ -2628,7 +2655,8 @@ public partial class MainWindow : Window
     {
         PersistRequireFullScreenSetting();
         PersistShortcutCaptureSetting();
-        StopPeriodicEligibilityEvaluation();
+        PersistPeriodicEligibilitySetting();
+        _periodicEligibilityController.Stop();
 
         if (_keyboardHookReinstallTimer is not null)
         {
@@ -2758,12 +2786,14 @@ public partial class MainWindow : Window
         {
             RequireFullScreenRdpCheckBox.IsChecked = Properties.Settings.Default.RequireFullScreenRdpWindow;
             CaptureWindowsKeyShortcutsOptionCheckBox.IsChecked = Properties.Settings.Default.CaptureWindowsKeyShortcuts;
+            EnablePeriodicEligibilityEvaluationCheckBox.IsChecked = Properties.Settings.Default.EnablePeriodicEligibilityEvaluation;
         }
         catch (ConfigurationErrorsException exception)
         {
             QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | Settings | stage=LoadFailed | key=RequireFullScreenRdpWindow | error={exception.Message}");
             RequireFullScreenRdpCheckBox.IsChecked = true;
             CaptureWindowsKeyShortcutsOptionCheckBox.IsChecked = false;
+            EnablePeriodicEligibilityEvaluationCheckBox.IsChecked = false;
         }
     }
 
@@ -2790,6 +2820,19 @@ public partial class MainWindow : Window
         catch (ConfigurationErrorsException exception)
         {
             QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | Settings | stage=SaveFailed | key=CaptureWindowsKeyShortcuts | error={exception.Message}");
+        }
+    }
+
+    private void PersistPeriodicEligibilitySetting()
+    {
+        try
+        {
+            Properties.Settings.Default.EnablePeriodicEligibilityEvaluation = EnablePeriodicEligibilityEvaluationCheckBox.IsChecked == true;
+            Properties.Settings.Default.Save();
+        }
+        catch (ConfigurationErrorsException exception)
+        {
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | Settings | stage=SaveFailed | key=EnablePeriodicEligibilityEvaluation | error={exception.Message}");
         }
     }
 
