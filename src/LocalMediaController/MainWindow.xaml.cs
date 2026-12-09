@@ -52,8 +52,14 @@ public partial class MainWindow : Window
     private DispatcherTimer? _keyboardHookReinstallTimer;
     private DispatcherTimer? _automaticHookReinstallTimer;
     private DispatcherTimer? _periodicEligibilityTimer;
+    private DispatcherTimer? _nativeEligibilityReevaluationTimer;
     private RawInputInterop.WinEventProc? _foregroundEventCallback;
-    private IntPtr _foregroundEventHook;
+    private IntPtr _foregroundWinEventHook;
+    private IntPtr _locationWinEventHook;
+    private int _winEventRegistrationManagedThreadId;
+    private uint _winEventRegistrationNativeThreadId;
+    private long _winEventCallbackTotalCount;
+    private long _lastWinEventCallbackUtcTicks;
     private ForegroundSnapshot? _pendingAutomaticReinstallTarget;
     private bool _initializingUi;
     private bool _localActionsEnabledSnapshot;
@@ -69,16 +75,23 @@ public partial class MainWindow : Window
     private int _manualReinstallRequestId;
     private long _foregroundNotificationCount;
     private long _locationNotificationCount;
+    private long _nativeNotificationRejectedCount;
+    private long _nativeEligibilityEvaluationCount;
     private long _periodicEligibilityEvaluationCount;
+    private long _nativeEligibilityTransitionCount;
+    private long _periodicEligibilityTransitionCount;
     private long _eligibilityTransitionCount;
     private DateTimeOffset _lastEligibilityEvaluationAt;
     private DateTimeOffset _lastEligibilityTransitionAt;
     private string _lastEligibilityTransitionSource = "(none)";
     private bool _verboseWindowEventDiagnosticsEnabled;
+    private bool _winEventValidationMonitorOnlyEnabled;
+    private bool _logPeriodicEligibilityEvaluationsEnabled;
     private readonly object _rdpSnapshotGate = new();
     private RdpInterceptionSnapshot _lastRdpSnapshot = RdpInterceptionSnapshot.Empty;
     private string? _lastEligibilityLogKey;
     private bool _pauseDiagnosticDisplay;
+    private string? _pendingNativeEligibilityReevaluationSource;
     private int _diagnosticEventSequence;
     private int _lastRenderedDiagnosticSequence;
     private int _firstCallbackLoggedGeneration;
@@ -136,20 +149,49 @@ public partial class MainWindow : Window
         }
 
         var enabled = EnablePeriodicEligibilityEvaluationCheckBox.IsChecked == true;
-        if (enabled)
-        {
-            StartPeriodicEligibilityEvaluation();
-        }
-        else
-        {
-            StopPeriodicEligibilityEvaluation();
-        }
+        _periodicEligibilityController.SetEnabled(enabled);
 
         PersistPeriodicEligibilitySetting();
         QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | HookLifecycle | stage=PeriodicEligibilityEvaluationChanged | enabled={enabled}");
         SetStatus(enabled
             ? "Periodic eligibility evaluation enabled"
             : "Periodic eligibility evaluation disabled");
+    }
+
+    private void PeriodicEligibilityLoggingChanged(object sender, RoutedEventArgs e)
+    {
+        if (_initializingUi)
+        {
+            return;
+        }
+
+        _logPeriodicEligibilityEvaluationsEnabled = LogPeriodicEligibilityEvaluationsCheckBox.IsChecked == true;
+        PersistPeriodicEligibilityLoggingSetting();
+        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | HookLifecycle | stage=PeriodicEligibilityLoggingChanged | enabled={_logPeriodicEligibilityEvaluationsEnabled}");
+        SetStatus(_logPeriodicEligibilityEvaluationsEnabled
+            ? "Periodic eligibility evaluation logging enabled"
+            : "Periodic eligibility evaluation logging disabled");
+    }
+
+    private void WinEventValidationMonitorOnlyChanged(object sender, RoutedEventArgs e)
+    {
+        if (_initializingUi)
+        {
+            return;
+        }
+
+        _winEventValidationMonitorOnlyEnabled = WinEventValidationMonitorOnlyCheckBox.IsChecked == true;
+        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | HookLifecycle | stage=WinEventValidationMonitorOnlyChanged | enabled={_winEventValidationMonitorOnlyEnabled}");
+
+        if (EnableAutomaticHookManagementCheckBox.IsChecked == true)
+        {
+            StopAutomaticHookManagement("WinEventValidationMonitorToggle");
+            StartAutomaticHookManagement();
+        }
+
+        SetStatus(_winEventValidationMonitorOnlyEnabled
+            ? "WinEvent monitor-only diagnostic mode enabled"
+            : "WinEvent monitor-only diagnostic mode disabled");
     }
 
     private void SetLastRdpSnapshot(RdpInterceptionSnapshot snapshot)
@@ -206,8 +248,16 @@ public partial class MainWindow : Window
         _localMediaSessionDiagnostics.SessionsChanged += LocalMediaSessionDiagnostics_SessionsChanged;
         _ = RefreshLocalMediaSessionsAsync("Startup");
         RefreshApplicationWindows();
+        _winEventValidationMonitorOnlyEnabled = WinEventValidationMonitorOnlyCheckBox.IsChecked == true;
         UpdateHotKeyPreview();
         UpdateShortcutCaptureStatusUi();
+
+        if (EnableAutomaticHookManagementCheckBox.IsChecked == true)
+        {
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | HookLifecycle | stage=AutomaticManagementStartupEnabled");
+            StartAutomaticHookManagement();
+        }
+
         _initializingUi = false;
     }
 
@@ -936,18 +986,38 @@ public partial class MainWindow : Window
     private void PeriodicEligibilityTimer_Tick(object? sender, EventArgs e)
     {
         Interlocked.Increment(ref _periodicEligibilityEvaluationCount);
+        if (_logPeriodicEligibilityEvaluationsEnabled)
+        {
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | HookLifecycle | stage=PeriodicEligibilityEvaluationTick");
+        }
+
         RefreshRdpInterceptionSnapshot("PeriodicEvaluation");
     }
 
     private void UpdateEligibilityStatusUi()
     {
         var snapshot = GetLastRdpSnapshot();
+        var lastCallbackTicks = Interlocked.Read(ref _lastWinEventCallbackUtcTicks);
+        var lastCallbackAt = lastCallbackTicks == 0 ? "(none)" : new DateTimeOffset(lastCallbackTicks, TimeSpan.Zero).ToString("O");
+        var autoManagementEnabled = EnableAutomaticHookManagementCheckBox.IsChecked == true;
         ForegroundWindowStatusText.Text = $"Foreground: {snapshot.ForegroundProcessName}({snapshot.ForegroundProcessId}) hwnd=0x{snapshot.ForegroundWindowHandle:X} root=0x{snapshot.RootWindowHandle:X}";
         FullScreenClassificationStatusText.Text = $"Full-screen: {(snapshot.IsFullScreen ? "Yes" : "No")} ({snapshot.FullScreenReason})";
         InterceptionEligibilityStatusText.Text = $"Interception eligible: {(snapshot.Eligible ? "Yes" : "No")} ({snapshot.EligibilityReason})";
         EligibilityEvaluationTimingStatusText.Text = $"Last eval: {(_lastEligibilityEvaluationAt == default ? "(none)" : _lastEligibilityEvaluationAt.ToString("O"))} | Last transition: {(_lastEligibilityTransitionAt == default ? "(none)" : _lastEligibilityTransitionAt.ToString("O"))}";
-        EligibilityTransitionStatusText.Text = $"Last transition source: {_lastEligibilityTransitionSource} | transitions={Interlocked.Read(ref _eligibilityTransitionCount)}";
-        WindowEventCountersStatusText.Text = $"Foreground events={Interlocked.Read(ref _foregroundNotificationCount)} | Location events={Interlocked.Read(ref _locationNotificationCount)} | Periodic evals={Interlocked.Read(ref _periodicEligibilityEvaluationCount)}";
+        EligibilityTransitionStatusText.Text =
+            $"Last transition source: {_lastEligibilityTransitionSource} | transitions={Interlocked.Read(ref _eligibilityTransitionCount)} | " +
+            $"WinEvent autoMgmt={autoManagementEnabled}";
+        WinEventRegistrationStatusText.Text =
+            $"WinEvent registration: active={_foregroundEventCallback is not null} | fgHook=0x{_foregroundWinEventHook.ToInt64():X} | locHook=0x{_locationWinEventHook.ToInt64():X} | regNativeTid={_winEventRegistrationNativeThreadId} | regManagedTid={_winEventRegistrationManagedThreadId} | dispatcherThread={Dispatcher.CheckAccess()}";
+        WindowEventCountersStatusText.Text =
+            $"WinEvent callbacks={Interlocked.Read(ref _winEventCallbackTotalCount)} | Last callback={lastCallbackAt} | " +
+            $"Foreground events={Interlocked.Read(ref _foregroundNotificationCount)} | " +
+            $"Location events={Interlocked.Read(ref _locationNotificationCount)} | " +
+            $"Rejected events={Interlocked.Read(ref _nativeNotificationRejectedCount)} | " +
+            $"Native evals={Interlocked.Read(ref _nativeEligibilityEvaluationCount)} | " +
+            $"Native transitions={Interlocked.Read(ref _nativeEligibilityTransitionCount)} | " +
+            $"Periodic evals={Interlocked.Read(ref _periodicEligibilityEvaluationCount)} | " +
+            $"Periodic transitions={Interlocked.Read(ref _periodicEligibilityTransitionCount)}";
     }
 
     private void DirectHidRefresh_Click(object sender, RoutedEventArgs e)
@@ -1173,51 +1243,109 @@ public partial class MainWindow : Window
 
     private void StartAutomaticHookManagement()
     {
-        if (_foregroundEventHook != IntPtr.Zero)
+        if (!Dispatcher.CheckAccess())
         {
+            Dispatcher.Invoke(StartAutomaticHookManagement);
+            return;
+        }
+
+        if (_foregroundWinEventHook != IntPtr.Zero || _locationWinEventHook != IntPtr.Zero)
+        {
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | HookLifecycle | stage=WinEventRegistrationSkipped | reason=AlreadyRegistered | foregroundHook=0x{_foregroundWinEventHook.ToInt64():X} | locationHook=0x{_locationWinEventHook.ToInt64():X}");
             return;
         }
 
         _foregroundEventCallback = ForegroundWinEventCallback;
-        _foregroundEventHook = RawInputInterop.SetWinEventHook(
+        _winEventRegistrationManagedThreadId = Environment.CurrentManagedThreadId;
+        _winEventRegistrationNativeThreadId = RawInputInterop.GetCurrentThreadId();
+        var isDispatcherThread = Dispatcher.CheckAccess();
+
+        QueueDispatchDiagnostic(
+            $"{DateTimeOffset.Now:O} | HookLifecycle | stage=WinEventRegisterAttempt | eventMin=0x{RawInputInterop.EVENT_SYSTEM_FOREGROUND:X4} | eventMax=0x{RawInputInterop.EVENT_SYSTEM_FOREGROUND:X4} | flags=0x{RawInputInterop.WINEVENT_OUTOFCONTEXT:X8} | processFilter=0 | threadFilter=0 | nativeThread={_winEventRegistrationNativeThreadId} | managedThread={_winEventRegistrationManagedThreadId} | dispatcherThread={isDispatcherThread}");
+
+        _foregroundWinEventHook = RawInputInterop.SetWinEventHook(
             RawInputInterop.EVENT_SYSTEM_FOREGROUND,
+            RawInputInterop.EVENT_SYSTEM_FOREGROUND,
+            IntPtr.Zero,
+            _foregroundEventCallback,
+            0,
+            0,
+            RawInputInterop.WINEVENT_OUTOFCONTEXT);
+
+        var foregroundError = _foregroundWinEventHook == IntPtr.Zero ? Marshal.GetLastPInvokeError() : 0;
+        QueueDispatchDiagnostic(
+            $"{DateTimeOffset.Now:O} | HookLifecycle | stage=WinEventRegisterResult | eventMin=0x{RawInputInterop.EVENT_SYSTEM_FOREGROUND:X4} | eventMax=0x{RawInputInterop.EVENT_SYSTEM_FOREGROUND:X4} | flags=0x{RawInputInterop.WINEVENT_OUTOFCONTEXT:X8} | handle=0x{_foregroundWinEventHook.ToInt64():X} | success={(_foregroundWinEventHook != IntPtr.Zero)} | win32=0x{foregroundError:X8}");
+
+        QueueDispatchDiagnostic(
+            $"{DateTimeOffset.Now:O} | HookLifecycle | stage=WinEventRegisterAttempt | eventMin=0x{RawInputInterop.EVENT_OBJECT_LOCATIONCHANGE:X4} | eventMax=0x{RawInputInterop.EVENT_OBJECT_LOCATIONCHANGE:X4} | flags=0x{RawInputInterop.WINEVENT_OUTOFCONTEXT:X8} | processFilter=0 | threadFilter=0 | nativeThread={_winEventRegistrationNativeThreadId} | managedThread={_winEventRegistrationManagedThreadId} | dispatcherThread={isDispatcherThread}");
+
+        _locationWinEventHook = RawInputInterop.SetWinEventHook(
+            RawInputInterop.EVENT_OBJECT_LOCATIONCHANGE,
             RawInputInterop.EVENT_OBJECT_LOCATIONCHANGE,
             IntPtr.Zero,
             _foregroundEventCallback,
             0,
             0,
-            RawInputInterop.WINEVENT_OUTOFCONTEXT | RawInputInterop.WINEVENT_SKIPOWNPROCESS);
+            RawInputInterop.WINEVENT_OUTOFCONTEXT);
 
-        if (_foregroundEventHook == IntPtr.Zero)
+        var locationError = _locationWinEventHook == IntPtr.Zero ? Marshal.GetLastPInvokeError() : 0;
+        QueueDispatchDiagnostic(
+            $"{DateTimeOffset.Now:O} | HookLifecycle | stage=WinEventRegisterResult | eventMin=0x{RawInputInterop.EVENT_OBJECT_LOCATIONCHANGE:X4} | eventMax=0x{RawInputInterop.EVENT_OBJECT_LOCATIONCHANGE:X4} | flags=0x{RawInputInterop.WINEVENT_OUTOFCONTEXT:X8} | handle=0x{_locationWinEventHook.ToInt64():X} | success={(_locationWinEventHook != IntPtr.Zero)} | win32=0x{locationError:X8}");
+
+        if (_foregroundWinEventHook == IntPtr.Zero || _locationWinEventHook == IntPtr.Zero)
         {
-            var error = Marshal.GetLastPInvokeError();
-            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AutoHookLifecycle | stage=HookInstallFailed | win32=0x{error:X8}");
-            SetStatus($"Automatic hook management failed to start (Win32 {error})");
+            StopAutomaticHookManagement("WinEventRegistrationFailed");
+            var combinedError = _foregroundWinEventHook == IntPtr.Zero ? foregroundError : locationError;
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AutoHookLifecycle | stage=HookInstallFailed | win32=0x{combinedError:X8}");
+            SetStatus($"Automatic hook management failed to start WinEvent hooks (Win32 {combinedError})");
             _foregroundEventCallback = null;
             return;
         }
 
-        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AutoHookLifecycle | stage=HookInstalled | handle=0x{_foregroundEventHook.ToInt64():X}");
+        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AutoHookLifecycle | stage=HookInstalled | foregroundHandle=0x{_foregroundWinEventHook.ToInt64():X} | locationHandle=0x{_locationWinEventHook.ToInt64():X}");
         SetStatus("Automatic hook management enabled");
         RefreshRdpInterceptionSnapshot("HookManagementStarted");
     }
 
     private void StopAutomaticHookManagement(string reason)
     {
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.Invoke(() => StopAutomaticHookManagement(reason));
+            return;
+        }
+
+        StopNativeEligibilityReevaluation();
+        _pendingNativeEligibilityReevaluationSource = null;
         CancelAutomaticReinstall($"Cancelled:{reason}");
 
-        if (_foregroundEventHook != IntPtr.Zero)
+        if (_foregroundWinEventHook != IntPtr.Zero)
         {
-            var hook = _foregroundEventHook;
-            _foregroundEventHook = IntPtr.Zero;
+            var hook = _foregroundWinEventHook;
+            _foregroundWinEventHook = IntPtr.Zero;
             if (!RawInputInterop.UnhookWinEvent(hook))
             {
                 var error = Marshal.GetLastPInvokeError();
-                QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AutoHookLifecycle | stage=HookUninstallFailed | handle=0x{hook.ToInt64():X} | win32=0x{error:X8}");
+                QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AutoHookLifecycle | stage=HookUninstallFailed | event=EVENT_SYSTEM_FOREGROUND | handle=0x{hook.ToInt64():X} | win32=0x{error:X8}");
             }
             else
             {
-                QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AutoHookLifecycle | stage=HookUninstalled | handle=0x{hook.ToInt64():X}");
+                QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AutoHookLifecycle | stage=HookUninstalled | event=EVENT_SYSTEM_FOREGROUND | handle=0x{hook.ToInt64():X}");
+            }
+        }
+
+        if (_locationWinEventHook != IntPtr.Zero)
+        {
+            var hook = _locationWinEventHook;
+            _locationWinEventHook = IntPtr.Zero;
+            if (!RawInputInterop.UnhookWinEvent(hook))
+            {
+                var error = Marshal.GetLastPInvokeError();
+                QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AutoHookLifecycle | stage=HookUninstallFailed | event=EVENT_OBJECT_LOCATIONCHANGE | handle=0x{hook.ToInt64():X} | win32=0x{error:X8}");
+            }
+            else
+            {
+                QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AutoHookLifecycle | stage=HookUninstalled | event=EVENT_OBJECT_LOCATIONCHANGE | handle=0x{hook.ToInt64():X}");
             }
         }
 
@@ -1234,6 +1362,9 @@ public partial class MainWindow : Window
         uint eventThread,
         uint eventTime)
     {
+        Interlocked.Increment(ref _winEventCallbackTotalCount);
+        Interlocked.Exchange(ref _lastWinEventCallbackUtcTicks, DateTimeOffset.UtcNow.UtcTicks);
+
         Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
         {
             if (eventType == RawInputInterop.EVENT_SYSTEM_FOREGROUND)
@@ -1243,6 +1374,17 @@ public partial class MainWindow : Window
             else if (eventType == RawInputInterop.EVENT_OBJECT_LOCATIONCHANGE)
             {
                 Interlocked.Increment(ref _locationNotificationCount);
+            }
+
+            if (_verboseWindowEventDiagnosticsEnabled)
+            {
+                QueueDispatchDiagnostic(
+                    $"{DateTimeOffset.Now:O} | HookLifecycle | stage=WinEventCallbackEntry | hook=0x{winEventHook.ToInt64():X} | eventType=0x{eventType:X} | hwnd=0x{hwnd.ToInt64():X} | objectId={idObject} | childId={idChild} | eventThread={eventThread} | eventTime={eventTime} | callbackTotal={Interlocked.Read(ref _winEventCallbackTotalCount)}");
+            }
+
+            if (_winEventValidationMonitorOnlyEnabled)
+            {
+                return;
             }
 
             LogWindowEventDiagnostic("Received", eventType, hwnd, idObject, idChild, eventThread, eventTime, null);
@@ -1305,9 +1447,11 @@ public partial class MainWindow : Window
     private void HandleForegroundChanged(IntPtr hwnd)
     {
         RefreshRdpInterceptionSnapshot("ForegroundChanged");
+        ScheduleNativeEligibilityReevaluation("ForegroundChanged");
 
         if (!TryCreateForegroundSnapshot(hwnd, out var snapshot))
         {
+            Interlocked.Increment(ref _nativeNotificationRejectedCount);
             LogWindowEventDiagnostic("Ignored", RawInputInterop.EVENT_SYSTEM_FOREGROUND, hwnd, unchecked((int)RawInputInterop.OBJID_WINDOW), 0, 0, 0, "ProcessUnavailable");
             QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AutoHookLifecycle | stage=ForegroundIgnored | reason=ProcessUnavailable");
             return;
@@ -1350,6 +1494,7 @@ public partial class MainWindow : Window
     {
         if (idObject != unchecked((int)RawInputInterop.OBJID_WINDOW))
         {
+            Interlocked.Increment(ref _nativeNotificationRejectedCount);
             LogWindowEventDiagnostic("Ignored", RawInputInterop.EVENT_OBJECT_LOCATIONCHANGE, hwnd, idObject, 0, 0, 0, "ObjectIdNotWindow");
             return;
         }
@@ -1357,6 +1502,7 @@ public partial class MainWindow : Window
         var foreground = RawInputInterop.GetForegroundWindow();
         if (foreground == IntPtr.Zero)
         {
+            Interlocked.Increment(ref _nativeNotificationRejectedCount);
             LogWindowEventDiagnostic("Ignored", RawInputInterop.EVENT_OBJECT_LOCATIONCHANGE, hwnd, idObject, 0, 0, 0, "ForegroundUnavailable");
             return;
         }
@@ -1365,13 +1511,62 @@ public partial class MainWindow : Window
         var eventRoot = RawInputInterop.GetAncestor(hwnd, RawInputInterop.GA_ROOT);
         if (foregroundRoot == IntPtr.Zero || eventRoot == IntPtr.Zero || foregroundRoot != eventRoot)
         {
+            Interlocked.Increment(ref _nativeNotificationRejectedCount);
             LogWindowEventDiagnostic("Ignored", RawInputInterop.EVENT_OBJECT_LOCATIONCHANGE, hwnd, idObject, 0, 0, 0, "RootMismatch");
             return;
         }
 
         RefreshRdpInterceptionSnapshot("LocationChanged");
+        ScheduleNativeEligibilityReevaluation("LocationChanged");
         LogWindowEventDiagnostic("Accepted", RawInputInterop.EVENT_OBJECT_LOCATIONCHANGE, hwnd, idObject, 0, 0, 0, null);
         QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | HookLifecycle | stage=ForegroundLocationChanged | hwnd=0x{hwnd.ToInt64():X} | objectId={idObject}");
+    }
+
+    private void ScheduleNativeEligibilityReevaluation(string source)
+    {
+        if (EnableAutomaticHookManagementCheckBox.IsChecked != true)
+        {
+            return;
+        }
+
+        if (_nativeEligibilityReevaluationTimer is null)
+        {
+            _nativeEligibilityReevaluationTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher)
+            {
+                Interval = TimeSpan.FromMilliseconds(120)
+            };
+            _nativeEligibilityReevaluationTimer.Tick += NativeEligibilityReevaluationTimer_Tick;
+        }
+
+        _nativeEligibilityReevaluationTimer.Stop();
+        _pendingNativeEligibilityReevaluationSource = source;
+        _nativeEligibilityReevaluationTimer.Start();
+    }
+
+    private void StopNativeEligibilityReevaluation()
+    {
+        if (_nativeEligibilityReevaluationTimer is null)
+        {
+            return;
+        }
+
+        _nativeEligibilityReevaluationTimer.Stop();
+        _nativeEligibilityReevaluationTimer.Tick -= NativeEligibilityReevaluationTimer_Tick;
+        _nativeEligibilityReevaluationTimer = null;
+    }
+
+    private void NativeEligibilityReevaluationTimer_Tick(object? sender, EventArgs e)
+    {
+        if (_nativeEligibilityReevaluationTimer is null)
+        {
+            return;
+        }
+
+        var source = _pendingNativeEligibilityReevaluationSource;
+        _pendingNativeEligibilityReevaluationSource = null;
+        _nativeEligibilityReevaluationTimer.Stop();
+        RefreshRdpInterceptionSnapshot("NativeDelayedReevaluation");
+        LogWindowEventDiagnostic("DelayedReevaluation", RawInputInterop.EVENT_OBJECT_LOCATIONCHANGE, IntPtr.Zero, unchecked((int)RawInputInterop.OBJID_WINDOW), 0, 0, 0, source);
     }
 
     private void ScheduleAutomaticReinstall(HookLifecycleDecision decision, string triggerReason, bool mediaEnabled, bool shortcutEnabled)
@@ -1545,6 +1740,11 @@ public partial class MainWindow : Window
 
     private void RefreshRdpInterceptionSnapshot(string reason)
     {
+        if (IsNativeEligibilityTrigger(reason))
+        {
+            Interlocked.Increment(ref _nativeEligibilityEvaluationCount);
+        }
+
         var snapshot = _rdpWindowStateMonitor.CaptureSnapshot();
         var previousSnapshot = GetLastRdpSnapshot();
         SetLastRdpSnapshot(snapshot);
@@ -1570,6 +1770,18 @@ public partial class MainWindow : Window
             new RdpEligibilityTransitionState(snapshot.RootWindowHandle, eligible, snapshot.IsFullScreen, snapshot.EligibilityReason, snapshot.ForegroundProcessId).Key;
         if (RdpEligibilityTransitionTracker.IsTransition(_lastEligibilityLogKey, new RdpEligibilityTransitionState(snapshot.RootWindowHandle, eligible, snapshot.IsFullScreen, snapshot.EligibilityReason, snapshot.ForegroundProcessId)))
         {
+            _lastEligibilityTransitionAt = DateTimeOffset.UtcNow;
+            _lastEligibilityTransitionSource = reason;
+            Interlocked.Increment(ref _eligibilityTransitionCount);
+            if (IsNativeEligibilityTrigger(reason))
+            {
+                Interlocked.Increment(ref _nativeEligibilityTransitionCount);
+            }
+            else if (IsPeriodicEligibilityTrigger(reason))
+            {
+                Interlocked.Increment(ref _periodicEligibilityTransitionCount);
+            }
+
             _lastEligibilityLogKey = transitionKey;
             QueueDispatchDiagnostic(
                 $"{DateTimeOffset.Now:O} | InterceptionEligibility | stage=Transition | trigger={reason} | proc={snapshot.ForegroundProcessName}({snapshot.ForegroundProcessId}) | hwnd=0x{snapshot.ForegroundWindowHandle:X} | root=0x{snapshot.RootWindowHandle:X} | class={snapshot.RootClassName} | style=0x{snapshot.WindowStyle:X8} | exStyle=0x{snapshot.WindowExStyle:X8} | zoomed={snapshot.IsZoomed} | iconic={snapshot.IsIconic} | winBounds={FormatRect(snapshot.WindowLeft, snapshot.WindowTop, snapshot.WindowRight, snapshot.WindowBottom)} | frameBounds={FormatRect(snapshot.ExtendedFrameLeft, snapshot.ExtendedFrameTop, snapshot.ExtendedFrameRight, snapshot.ExtendedFrameBottom)} | monBounds={FormatRect(snapshot.MonitorLeft, snapshot.MonitorTop, snapshot.MonitorRight, snapshot.MonitorBottom)} | monWork={FormatRect(snapshot.MonitorWorkLeft, snapshot.MonitorWorkTop, snapshot.MonitorWorkRight, snapshot.MonitorWorkBottom)} | virtualBounds={FormatRect(snapshot.VirtualLeft, snapshot.VirtualTop, snapshot.VirtualRight, snapshot.VirtualBottom)} | spansVirtual={snapshot.SpansMultipleMonitors} | fullScreen={snapshot.IsFullScreen} | fullScreenReason={snapshot.FullScreenReason} | eligible={eligible} | eligibleReason={decision.SuppressionReason}");
@@ -1608,6 +1820,16 @@ public partial class MainWindow : Window
     private static string FormatRect(int left, int top, int right, int bottom)
     {
         return $"[{left},{top},{right},{bottom}]";
+    }
+
+    private static bool IsNativeEligibilityTrigger(string reason)
+    {
+        return reason is "ForegroundChanged" or "LocationChanged" or "NativeDelayedReevaluation";
+    }
+
+    private static bool IsPeriodicEligibilityTrigger(string reason)
+    {
+        return reason == "PeriodicEvaluation";
     }
 
     private void DirectHidEnabledChanged(object sender, RoutedEventArgs e)
@@ -2656,7 +2878,10 @@ public partial class MainWindow : Window
         PersistRequireFullScreenSetting();
         PersistShortcutCaptureSetting();
         PersistPeriodicEligibilitySetting();
+        PersistPeriodicEligibilityLoggingSetting();
         _periodicEligibilityController.Stop();
+        StopNativeEligibilityReevaluation();
+        _pendingNativeEligibilityReevaluationSource = null;
 
         if (_keyboardHookReinstallTimer is not null)
         {
@@ -2665,21 +2890,7 @@ public partial class MainWindow : Window
             _keyboardHookReinstallTimer = null;
         }
 
-        if (_automaticHookReinstallTimer is not null)
-        {
-            _automaticHookReinstallTimer.Stop();
-            _automaticHookReinstallTimer.Tick -= AutomaticHookReinstallTimer_Tick;
-            _automaticHookReinstallTimer = null;
-        }
-
-        if (_foregroundEventHook != IntPtr.Zero)
-        {
-            var hook = _foregroundEventHook;
-            _foregroundEventHook = IntPtr.Zero;
-            _ = RawInputInterop.UnhookWinEvent(hook);
-        }
-
-        _foregroundEventCallback = null;
+        StopAutomaticHookManagement("WindowClosing");
 
         _batchTimer.Stop();
         _localMediaSessionDiagnostics.SessionsChanged -= LocalMediaSessionDiagnostics_SessionsChanged;
@@ -2787,13 +2998,17 @@ public partial class MainWindow : Window
             RequireFullScreenRdpCheckBox.IsChecked = Properties.Settings.Default.RequireFullScreenRdpWindow;
             CaptureWindowsKeyShortcutsOptionCheckBox.IsChecked = Properties.Settings.Default.CaptureWindowsKeyShortcuts;
             EnablePeriodicEligibilityEvaluationCheckBox.IsChecked = Properties.Settings.Default.EnablePeriodicEligibilityEvaluation;
+            LogPeriodicEligibilityEvaluationsCheckBox.IsChecked = Properties.Settings.Default.LogPeriodicEligibilityEvaluations;
+            _logPeriodicEligibilityEvaluationsEnabled = LogPeriodicEligibilityEvaluationsCheckBox.IsChecked == true;
         }
         catch (ConfigurationErrorsException exception)
         {
             QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | Settings | stage=LoadFailed | key=RequireFullScreenRdpWindow | error={exception.Message}");
             RequireFullScreenRdpCheckBox.IsChecked = true;
             CaptureWindowsKeyShortcutsOptionCheckBox.IsChecked = false;
-            EnablePeriodicEligibilityEvaluationCheckBox.IsChecked = false;
+            EnablePeriodicEligibilityEvaluationCheckBox.IsChecked = true;
+            LogPeriodicEligibilityEvaluationsCheckBox.IsChecked = false;
+            _logPeriodicEligibilityEvaluationsEnabled = false;
         }
     }
 
@@ -2807,6 +3022,19 @@ public partial class MainWindow : Window
         catch (ConfigurationErrorsException exception)
         {
             QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | Settings | stage=SaveFailed | key=RequireFullScreenRdpWindow | error={exception.Message}");
+        }
+    }
+
+    private void PersistPeriodicEligibilityLoggingSetting()
+    {
+        try
+        {
+            Properties.Settings.Default.LogPeriodicEligibilityEvaluations = LogPeriodicEligibilityEvaluationsCheckBox.IsChecked == true;
+            Properties.Settings.Default.Save();
+        }
+        catch (ConfigurationErrorsException exception)
+        {
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | Settings | stage=SaveFailed | key=LogPeriodicEligibilityEvaluations | error={exception.Message}");
         }
     }
 

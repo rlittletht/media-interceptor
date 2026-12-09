@@ -103,8 +103,18 @@ Only after user approval. Evaluate WH_KEYBOARD_LL for observed media VKs, narrow
 - Defer reinstall while shortcut capture is active/draining or suppressed key releases remain outstanding, then reschedule using existing delay.
 - Do not add periodic reinstall timers.
 - Keep reinstall on existing hook-owning UI/dispatcher thread without changing foreground focus.
-- Supplement WinEvent-driven detection with optional lightweight periodic eligibility evaluation (250ms) reusing the same foreground snapshot/full-screen classifier and transition dedupe state.
-- Keep periodic eligibility evaluation disabled by default and expose it as a diagnostic toggle (`Enable Periodic Eligibility Evaluation`) with persisted user setting.
+- Supplement WinEvent-driven detection with lightweight periodic eligibility evaluation (250ms) reusing the same foreground snapshot/full-screen classifier and transition dedupe state.
+- Keep periodic eligibility evaluation enabled by default via persisted `Enable Periodic Eligibility Evaluation` setting.
+- Add independent persisted `Log Periodic Eligibility Evaluations` setting (default off) that controls only tick-level periodic evaluation logging.
+- Meaningful eligibility transitions and lifecycle policy operations must continue to be logged regardless of periodic tick-logging setting.
+- Add native monitoring counters for foreground/location receipt, filtered rejection, native-triggered evaluations/transitions, and periodic evaluations/transitions.
+- WinEvent validation mode requirements:
+  - Register two independent WinEvent hooks (`EVENT_SYSTEM_FOREGROUND` and `EVENT_OBJECT_LOCATIONCHANGE`) with `eventMin == eventMax` per hook.
+  - Use `hmodWinEventProc=IntPtr.Zero`, `idProcess=0`, `idThread=0`, `dwFlags=WINEVENT_OUTOFCONTEXT` for baseline callback-delivery validation.
+  - Keep callback delegate and both native hook handles alive for app lifetime while monitoring is enabled.
+  - Register/unregister on the WPF dispatcher thread and log registration attempts/results including thread identity and hook handles.
+  - Increment raw callback counters before filtering/marshaling and expose callback totals/timestamps in status UI independent of diagnostic logging toggles.
+- Native callback processing may schedule a short coalesced delayed eligibility reevaluation to handle full-screen state-settling timing.
 - Do not trigger reinstall on polling cadence alone; only meaningful eligibility/lifecycle policy transitions may schedule or cancel pending reinstall requests.
 - Add opt-in verbose window-event diagnostics (default off) that logs received foreground/location notifications before app-level filtering with accept/ignore reason metadata.
 

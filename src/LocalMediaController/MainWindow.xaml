@@ -34,6 +34,13 @@
             <CheckBox x:Name="RequireFullScreenRdpCheckBox" Content="Require Full-Screen RDP Window" IsChecked="True" Margin="0,0,16,0" Checked="SuppressionOptionsChanged" Unchecked="SuppressionOptionsChanged"/>
             <CheckBox x:Name="EnableAutomaticHookManagementCheckBox" Content="Enable Automatic Hook Management" IsChecked="True" Margin="0,0,16,0" Checked="AutomaticHookManagementChanged" Unchecked="AutomaticHookManagementChanged"/>
             <CheckBox x:Name="VerboseWindowEventDiagnosticsCheckBox" Content="Verbose Window Event Diagnostics" IsChecked="False" Margin="0,0,16,0" Checked="WindowEventDiagnosticsChanged" Unchecked="WindowEventDiagnosticsChanged"/>
+            <CheckBox x:Name="WinEventValidationMonitorOnlyCheckBox"
+                      Content="WinEvent Monitor Only (diagnostic)"
+                      IsChecked="False"
+                      Margin="0,0,16,0"
+                      ToolTip="Registers WinEvent hooks and counts raw callbacks without eligibility filtering or lifecycle actions."
+                      Checked="WinEventValidationMonitorOnlyChanged"
+                      Unchecked="WinEventValidationMonitorOnlyChanged"/>
             <CheckBox x:Name="EnableLocalMediaActionsCheckBox" Content="Enable Local Media Actions" IsChecked="True" Margin="0,0,16,0" Checked="EnableLocalMediaActionsChanged" Unchecked="EnableLocalMediaActionsChanged"/>
             <CheckBox x:Name="EnableOverlayAnimationsCheckBox" Content="Enable Overlay Animations" IsChecked="True" Margin="0,0,16,0" Checked="OverlayAnimationsChanged" Unchecked="OverlayAnimationsChanged"/>
             <Button Content="Reinstall Keyboard Hook" Width="165" Margin="0,0,8,0" Click="ReinstallKeyboardHook_Click"/>
@@ -46,11 +53,18 @@
             <CheckBox x:Name="KeyboardCheckBox" Content="Enable ordinary keyboard diagnostics" IsChecked="False" Margin="0,0,16,0" Checked="DiagnosticFilterToggleChanged" Unchecked="DiagnosticFilterToggleChanged"/>
             <CheckBox x:Name="EnablePeriodicEligibilityEvaluationCheckBox"
                       Content="Enable Periodic Eligibility Evaluation"
-                      IsChecked="False"
+                      IsChecked="True"
                       Margin="0,0,16,0"
                       ToolTip="Supplements native foreground/location window events and can help when full-screen transitions are not detected automatically."
                       Checked="PeriodicEligibilityEvaluationChanged"
                       Unchecked="PeriodicEligibilityEvaluationChanged"/>
+            <CheckBox x:Name="LogPeriodicEligibilityEvaluationsCheckBox"
+                      Content="Log Periodic Eligibility Evaluations"
+                      IsChecked="False"
+                      Margin="0,0,16,0"
+                      ToolTip="Logs each periodic eligibility evaluation tick. This does not affect periodic evaluation behavior or hook management."
+                      Checked="PeriodicEligibilityLoggingChanged"
+                      Unchecked="PeriodicEligibilityLoggingChanged"/>
         </WrapPanel>
 
         <WrapPanel Grid.Row="2" Margin="0,0,0,8">
@@ -127,6 +141,7 @@
             <TextBlock x:Name="InterceptionEligibilityStatusText" Foreground="#555" FontFamily="Consolas"/>
             <TextBlock x:Name="EligibilityEvaluationTimingStatusText" Foreground="#555" FontFamily="Consolas"/>
             <TextBlock x:Name="EligibilityTransitionStatusText" Foreground="#555" FontFamily="Consolas"/>
+            <TextBlock x:Name="WinEventRegistrationStatusText" Foreground="#555" FontFamily="Consolas"/>
             <TextBlock x:Name="WindowEventCountersStatusText" Foreground="#555" FontFamily="Consolas"/>
             </StackPanel>
         </GroupBox>

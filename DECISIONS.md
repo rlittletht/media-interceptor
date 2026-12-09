@@ -74,6 +74,11 @@
 | Add opt-in verbose WinEvent diagnostics before event filtering (default off) | Full-screen transition issues may come from notification source/ID/HWND mismatch; pre-filter visibility is needed without permanent log noise | Implemented |
 | Add periodic (250ms) eligibility evaluation fallback reusing existing snapshot/classifier | Native notifications can be missed, filtered, or arrive before state settles; periodic evaluation closes transition-detection gaps without periodic reinstalling | Implemented |
 | Evaluate lifecycle policy on all eligibility transitions when automatic management is enabled | Pending reinstall requests must be canceled on non-RDP/ineligible exits even when transition source is not foreground-root change | Implemented |
-| Keep periodic eligibility evaluation as an opt-in persisted diagnostic toggle (default off) | Event-driven foreground/location notifications remain primary; periodic fallback should be available for troubleshooting missed transitions without always-on polling | Implemented |
+| Keep periodic eligibility evaluation enabled by default with independent periodic tick-logging toggle | Manual validation showed periodic evaluation is currently required for full-screen transition reliability; logging verbosity must not change behavior | Implemented |
+| Add source-specific native/periodic eligibility counters in status UI | Reliability investigation requires behavior-level telemetry independent of verbose log filters/toggles | Implemented |
+| Add coalesced delayed native reevaluation after accepted foreground/location notifications | Native notifications can precede final full-screen state; delayed recheck reduces transition timing misses without unconditional reinstall | Implemented |
+| Split WinEvent registration into two independent hooks with explicit baseline validation flags | Manual validation showing zero callback counters indicates registration/delivery must be isolated from integration concerns first | Implemented |
+| Remove `WINEVENT_SKIPOWNPROCESS` during callback-delivery validation | Baseline diagnostics must prove callback entry delivery independent of process-skip filtering | Implemented |
+| Add optional WinEvent monitor-only diagnostic mode | Isolates native callback delivery from eligibility filtering and lifecycle side-effects while keeping dispatcher-thread registration path identical | Implemented |
 
 Add dated entries for implementation choices, alternatives and evidence. Do not mark hypotheses verified without test results.

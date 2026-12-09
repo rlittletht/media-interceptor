@@ -1,4 +1,5 @@
 using LocalMediaController.Core;
+using System.Configuration;
 
 namespace LocalMediaController.Tests;
 
@@ -6,35 +7,55 @@ namespace LocalMediaController.Tests;
 public sealed class PeriodicEligibilityEvaluationSettingsTests
 {
     [Fact]
-    public void DefaultSettingIsDisabled()
+    public void DefaultEvaluationSettingIsEnabled()
+    {
+        var property = typeof(LocalMediaController.Properties.Settings)
+            .GetProperty(nameof(LocalMediaController.Properties.Settings.EnablePeriodicEligibilityEvaluation));
+        var defaultValue = property?
+            .GetCustomAttributes(typeof(DefaultSettingValueAttribute), inherit: false)
+            .OfType<DefaultSettingValueAttribute>()
+            .SingleOrDefault();
+
+        Assert.NotNull(defaultValue);
+        Assert.Equal("True", defaultValue!.Value);
+    }
+
+    [Fact]
+    public void DefaultPeriodicLoggingSettingIsDisabled()
     {
         var settings = new LocalMediaController.Properties.Settings();
 
-        Assert.False(settings.EnablePeriodicEligibilityEvaluation);
+        Assert.False(settings.LogPeriodicEligibilityEvaluations);
     }
 
     [Fact]
     public void SettingPersistsAcrossReload()
     {
-        var previous = LocalMediaController.Properties.Settings.Default.EnablePeriodicEligibilityEvaluation;
+        var previousEvaluation = LocalMediaController.Properties.Settings.Default.EnablePeriodicEligibilityEvaluation;
+        var previousLogging = LocalMediaController.Properties.Settings.Default.LogPeriodicEligibilityEvaluations;
 
         try
         {
             LocalMediaController.Properties.Settings.Default.EnablePeriodicEligibilityEvaluation = true;
+            LocalMediaController.Properties.Settings.Default.LogPeriodicEligibilityEvaluations = true;
             LocalMediaController.Properties.Settings.Default.Save();
             LocalMediaController.Properties.Settings.Default.Reload();
 
             Assert.True(LocalMediaController.Properties.Settings.Default.EnablePeriodicEligibilityEvaluation);
+            Assert.True(LocalMediaController.Properties.Settings.Default.LogPeriodicEligibilityEvaluations);
 
             LocalMediaController.Properties.Settings.Default.EnablePeriodicEligibilityEvaluation = false;
+            LocalMediaController.Properties.Settings.Default.LogPeriodicEligibilityEvaluations = false;
             LocalMediaController.Properties.Settings.Default.Save();
             LocalMediaController.Properties.Settings.Default.Reload();
 
             Assert.False(LocalMediaController.Properties.Settings.Default.EnablePeriodicEligibilityEvaluation);
+            Assert.False(LocalMediaController.Properties.Settings.Default.LogPeriodicEligibilityEvaluations);
         }
         finally
         {
-            LocalMediaController.Properties.Settings.Default.EnablePeriodicEligibilityEvaluation = previous;
+            LocalMediaController.Properties.Settings.Default.EnablePeriodicEligibilityEvaluation = previousEvaluation;
+            LocalMediaController.Properties.Settings.Default.LogPeriodicEligibilityEvaluations = previousLogging;
             LocalMediaController.Properties.Settings.Default.Save();
             LocalMediaController.Properties.Settings.Default.Reload();
         }

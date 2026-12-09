@@ -53,7 +53,7 @@ namespace LocalMediaController.Properties
 
         [global::System.Configuration.UserScopedSettingAttribute()]
         [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
-        [global::System.Configuration.DefaultSettingValueAttribute("False")]
+        [global::System.Configuration.DefaultSettingValueAttribute("True")]
         public bool EnablePeriodicEligibilityEvaluation
         {
             get
@@ -63,6 +63,21 @@ namespace LocalMediaController.Properties
             set
             {
                 this["EnablePeriodicEligibilityEvaluation"] = value;
+            }
+        }
+
+        [global::System.Configuration.UserScopedSettingAttribute()]
+        [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
+        [global::System.Configuration.DefaultSettingValueAttribute("False")]
+        public bool LogPeriodicEligibilityEvaluations
+        {
+            get
+            {
+                return ((bool)(this["LogPeriodicEligibilityEvaluations"]));
+            }
+            set
+            {
+                this["LogPeriodicEligibilityEvaluations"] = value;
             }
         }
     }
