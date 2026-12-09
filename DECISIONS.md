@@ -54,4 +54,25 @@
 | Refresh eligibility on both foreground and location-change window events | RDP windows can enter/exit full-screen without focus loss or HWND change; eligibility must track transitions promptly | Implemented |
 | Persist `Require Full-Screen RDP Window` as user setting | Allows default-safe behavior while preserving prior foreground-only behavior for diagnostics when explicitly disabled | Implemented |
 
+## 2026-12-09
+
+| Decision | Rationale | Status |
+|---|---|---|
+| Implement Windows-key shortcut capture as experimental and opt-in (`Capture Windows Key Shortcuts`, default off) | Preserves current validated media-control behavior while enabling controlled diagnostics for ordinary shortcut interception in full-screen RDP | Implemented |
+| Reuse existing full-screen RDP eligibility snapshot for shortcut capture start | Keeps eligibility criteria centralized and consistent across interception features | Implemented |
+| Keep shortcut recognition in existing `WH_KEYBOARD_LL` path (no second hook, no Raw Input shortcut dispatch) | Avoids duplicated pipelines and state drift; minimizes additional hook/lifecycle complexity | Implemented |
+| Require Windows-key-first sequence start with no non-Windows key already held | Enforces explicit local capture intent and prevents accidental interception of ordinary modifier-first combinations | Implemented |
+| Maintain explicit suppression-release drain state when eligibility/option changes mid-sequence | Prevents stuck modifier/key states and ensures key-up suppression consistency for keys whose key-down was suppressed | Implemented |
+| Separate shortcut capture from command execution in this phase | Limits risk and keeps scope focused on capture/suppression/diagnostics evidence before adding executable mappings | Implemented |
+| Define auto hook-management demand as media suppression OR shortcut-capture enabled | Hook ordering issues affect both interception paths; reinstall should only run when at least one path currently needs the keyboard hook | Implemented |
+| Schedule reinstall on demand-enable transition even when eligible foreground key is unchanged | Option toggles can occur without foreground/HWND transitions; unchanged-key coalescing alone would miss required reinstall | Implemented |
+| Defer scheduled reinstall while shortcut capture is active/draining or suppressed key releases remain outstanding | Reinstall during active suppression could break release-drain guarantees and create inconsistent key-up handling | Implemented |
+| Include trigger reason, demand flags, delay, request id, and generation in lifecycle diagnostics | Manual validation requires deterministic evidence of why reinstall was scheduled/canceled/deferred/completed | Implemented |
+| Keep chronological diagnostic history independent from active display filters | Filters previously dropped events at enqueue time, reducing evidence quality for hook-ordering investigation | Implemented |
+| Distinguish manual vs automatic reinstall diagnostics while using same native replacement path | Investigation requires clear causality and path comparison; both paths call `KeyboardHookDiagnostics.Reinstall()` (`Disable` -> `Enable`) | Implemented |
+| Add first-callback-after-install diagnostic marker by hook generation | Confirms when callbacks resume after reinstall and supports hook-order timing analysis | Implemented |
+| Add opt-in verbose WinEvent diagnostics before event filtering (default off) | Full-screen transition issues may come from notification source/ID/HWND mismatch; pre-filter visibility is needed without permanent log noise | Implemented |
+| Add periodic (250ms) eligibility evaluation fallback reusing existing snapshot/classifier | Native notifications can be missed, filtered, or arrive before state settles; periodic evaluation closes transition-detection gaps without periodic reinstalling | Implemented |
+| Evaluate lifecycle policy on all eligibility transitions when automatic management is enabled | Pending reinstall requests must be canceled on non-RDP/ineligible exits even when transition source is not foreground-root change | Implemented |
+
 Add dated entries for implementation choices, alternatives and evidence. Do not mark hypotheses verified without test results.

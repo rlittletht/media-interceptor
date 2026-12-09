@@ -65,6 +65,28 @@ public class InputMapperTests
     }
 
     [Theory]
+    [InlineData("KeyboardHookLifecycle", "HookLifecycle")]
+    [InlineData("AutoHookLifecycle", "HookLifecycle")]
+    [InlineData("HookLifecycle", "HookLifecycle")]
+    [InlineData("RawInput", "RawInput")]
+    public void DiagnosticSourceClassifierNormalizesLifecycleSources(string source, string expected)
+    {
+        Assert.Equal(expected, DiagnosticSourceClassifier.Normalize(source));
+    }
+
+    [Theory]
+    [InlineData("KeyboardHookLifecycle", true)]
+    [InlineData("AutoHookLifecycle", true)]
+    [InlineData("HookLifecycle", true)]
+    [InlineData("InterceptionEligibility", true)]
+    [InlineData("KeyboardHook", false)]
+    [InlineData("RawInput", false)]
+    public void DiagnosticSourceClassifierDetectsLifecycleOperationalSources(string source, bool expected)
+    {
+        Assert.Equal(expected, DiagnosticSourceClassifier.IsLifecycleOperational(source));
+    }
+
+    [Theory]
     [InlineData("04E900", 0x00E9, false)]
     [InlineData("04EA00", 0x00EA, false)]
     [InlineData("04B600", 0x00B6, false)]

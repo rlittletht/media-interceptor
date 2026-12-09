@@ -1,9 +1,11 @@
 using System.ComponentModel;
 using System.Configuration;
 using System.Diagnostics;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows;
+using Microsoft.Win32;
 using System.Windows.Interop;
 using System.Windows.Threading;
 using LocalMediaController.Core;
@@ -31,7 +33,7 @@ public partial class MainWindow : Window
     }
 
     private readonly BoundedLog _boundedLog = new(500);
-    private readonly Queue<string> _pendingEntries = new();
+    private readonly Queue<string> _pendingDisplayEntries = new();
     private readonly DispatcherTimer _batchTimer;
     private RawInputManager? _rawInputManager;
     private readonly KeyboardHookDiagnostics _keyboardHookDiagnostics;
@@ -48,6 +50,7 @@ public partial class MainWindow : Window
     private readonly RdpWindowStateMonitor _rdpWindowStateMonitor = new();
     private DispatcherTimer? _keyboardHookReinstallTimer;
     private DispatcherTimer? _automaticHookReinstallTimer;
+    private DispatcherTimer? _periodicEligibilityTimer;
     private RawInputInterop.WinEventProc? _foregroundEventCallback;
     private IntPtr _foregroundEventHook;
     private ForegroundSnapshot? _pendingAutomaticReinstallTarget;
@@ -59,13 +62,30 @@ public partial class MainWindow : Window
     private bool _interceptionEligibleSnapshot;
     private bool _rdpForegroundSnapshot;
     private bool _isTrackedMediaSuppressionEnabledSnapshot;
+    private bool _shortcutCaptureEnabledSnapshot;
+    private int _keyboardHookGeneration;
+    private int _autoReinstallRequestId;
+    private int _manualReinstallRequestId;
+    private long _foregroundNotificationCount;
+    private long _locationNotificationCount;
+    private long _periodicEligibilityEvaluationCount;
+    private long _eligibilityTransitionCount;
+    private DateTimeOffset _lastEligibilityEvaluationAt;
+    private DateTimeOffset _lastEligibilityTransitionAt;
+    private string _lastEligibilityTransitionSource = "(none)";
+    private bool _verboseWindowEventDiagnosticsEnabled;
     private readonly object _rdpSnapshotGate = new();
     private RdpInterceptionSnapshot _lastRdpSnapshot = RdpInterceptionSnapshot.Empty;
     private string? _lastEligibilityLogKey;
+    private bool _pauseDiagnosticDisplay;
+    private int _diagnosticEventSequence;
+    private int _lastRenderedDiagnosticSequence;
+    private int _firstCallbackLoggedGeneration;
     private readonly List<AppWindowCandidate> _applicationWindowCandidates = new();
     private readonly Dictionary<ushort, DateTimeOffset> _syntheticMediaKeyWindow = new();
     private SyntheticMediaEventHandlingMode _syntheticHandlingMode = SyntheticMediaEventHandlingMode.ApplyNormalSuppressionPolicy;
     private readonly SyntheticMediaMarker _syntheticMediaMarker = SyntheticMediaDiagnostics.CreateMarker(Environment.ProcessId);
+    private WindowsShortcutCaptureSnapshot _shortcutCaptureSnapshot = new(ShortcutCaptureState.Idle, "(none)", "(none)", 0, null);
     private static readonly HashSet<string> ExcludedWindowProcesses = new(StringComparer.OrdinalIgnoreCase)
     {
         "msrdc",
@@ -73,12 +93,38 @@ public partial class MainWindow : Window
     };
     private static readonly TimeSpan SyntheticMediaCorrelationWindow = TimeSpan.FromSeconds(2);
 
+    private bool IsHookDemandEnabled(out bool mediaEnabled, out bool shortcutEnabled)
+    {
+        mediaEnabled = SuppressMediaKeysCheckBox.IsChecked == true;
+        shortcutEnabled = IsShortcutCaptureEnabled();
+        return mediaEnabled || shortcutEnabled;
+    }
+
+    private bool IsShortcutCaptureEnabled()
+    {
+        return Volatile.Read(ref _shortcutCaptureEnabledSnapshot);
+    }
+
     private RdpInterceptionSnapshot GetLastRdpSnapshot()
     {
         lock (_rdpSnapshotGate)
         {
             return _lastRdpSnapshot;
         }
+    }
+
+    private void WindowEventDiagnosticsChanged(object sender, RoutedEventArgs e)
+    {
+        if (_initializingUi)
+        {
+            return;
+        }
+
+        _verboseWindowEventDiagnosticsEnabled = VerboseWindowEventDiagnosticsCheckBox.IsChecked == true;
+        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | HookLifecycle | stage=WindowEventDiagnosticsChanged | enabled={_verboseWindowEventDiagnosticsEnabled}");
+        SetStatus(_verboseWindowEventDiagnosticsEnabled
+            ? "Verbose window event diagnostics enabled"
+            : "Verbose window event diagnostics disabled");
     }
 
     private void SetLastRdpSnapshot(RdpInterceptionSnapshot snapshot)
@@ -95,6 +141,7 @@ public partial class MainWindow : Window
         InitializeComponent();
         LoadUserSettings();
         _keyboardHookDiagnostics = new KeyboardHookDiagnostics(SetStatus, AddKeyboardHookDiagnostic, AddKeyboardHookLifecycleLog);
+        _keyboardHookDiagnostics.ShortcutCaptureSnapshotChanged += HandleShortcutCaptureSnapshotChanged;
         _directHidDiagnostics = new DirectHidDiagnostics(SetStatus, AddDirectHidDiagnostic);
         _volumeService = new NAudioVolumeService();
         _gsmtcPlaybackBackend = new GsmtcMediaPlaybackService(QueueDispatchDiagnostic);
@@ -125,6 +172,7 @@ public partial class MainWindow : Window
         };
         _batchTimer.Tick += BatchTimer_Tick;
         _batchTimer.Start();
+        StartPeriodicEligibilityEvaluation();
         RefreshRdpInterceptionSnapshot("Startup");
         RefreshDirectHidDevices();
         _ = RefreshVolumeStateAsync();
@@ -132,6 +180,7 @@ public partial class MainWindow : Window
         _ = RefreshLocalMediaSessionsAsync("Startup");
         RefreshApplicationWindows();
         UpdateHotKeyPreview();
+        UpdateShortcutCaptureStatusUi();
         _initializingUi = false;
     }
 
@@ -503,7 +552,9 @@ public partial class MainWindow : Window
         Volatile.Write(ref _rdpForegroundOnlySnapshot, RdpForegroundOnlyCheckBox.IsChecked != false);
         Volatile.Write(ref _requireFullScreenRdpSnapshot, RequireFullScreenRdpCheckBox.IsChecked != false);
         Volatile.Write(ref _isTrackedMediaSuppressionEnabledSnapshot, SuppressMediaKeysCheckBox.IsChecked == true);
+        Volatile.Write(ref _shortcutCaptureEnabledSnapshot, CaptureWindowsKeyShortcutsOptionCheckBox.IsChecked == true);
         RefreshRdpInterceptionSnapshot("ConfigurationChanged");
+        UpdateShortcutCaptureStatusUi();
     }
 
     private void ApplyKeyboardHookOptions()
@@ -512,7 +563,9 @@ public partial class MainWindow : Window
         _keyboardHookDiagnostics.SuppressMediaKeys = SuppressMediaKeysCheckBox.IsChecked == true;
         _keyboardHookDiagnostics.RdpForegroundOnly = RdpForegroundOnlyCheckBox.IsChecked != false;
         _keyboardHookDiagnostics.RequireFullScreenRdpWindow = RequireFullScreenRdpCheckBox.IsChecked != false;
+        _keyboardHookDiagnostics.CaptureWindowsKeyShortcuts = CaptureWindowsKeyShortcutsOptionCheckBox.IsChecked == true;
         _keyboardHookDiagnostics.InterceptionSnapshotProvider = GetLastRdpSnapshot;
+        _keyboardHookDiagnostics.ShortcutEligibilityProvider = IsShortcutCaptureEligible;
     }
 
     private void ReinstallKeyboardHook_Click(object sender, RoutedEventArgs e)
@@ -537,8 +590,12 @@ public partial class MainWindow : Window
         _keyboardHookReinstallTimer.Tick += KeyboardHookReinstallTimer_Tick;
         _keyboardHookReinstallTimer.Start();
 
+        _manualReinstallRequestId++;
+        var requestId = _manualReinstallRequestId;
+
         var foreground = GetForegroundWindowSummary();
-        QueueDiagnostic($"{DateTimeOffset.Now:O} | KeyboardHookLifecycle | reinstall scheduled | delay={delaySeconds}s | foreground={foreground}");
+        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | HookLifecycle | stage=ManualReinstallRequested | mode=Manual | requestId=M{requestId} | foreground={foreground} | keyboardHookEnabled={KeyboardHookEnabledCheckBox.IsChecked == true}");
+        QueueDiagnostic($"{DateTimeOffset.Now:O} | KeyboardHookLifecycle | stage=ReinstallScheduled | mode=Manual | requestId=M{requestId} | delayMs={(int)TimeSpan.FromSeconds(delaySeconds).TotalMilliseconds} | foreground={foreground} | generation={_keyboardHookGeneration + 1}");
         SetStatus($"KeyboardHook reinstall scheduled in {delaySeconds} second(s)");
     }
 
@@ -553,17 +610,24 @@ public partial class MainWindow : Window
         _keyboardHookReinstallTimer.Tick -= KeyboardHookReinstallTimer_Tick;
         _keyboardHookReinstallTimer = null;
 
+        var requestId = _manualReinstallRequestId;
+
         var foreground = GetForegroundWindowSummary();
-        QueueDiagnostic($"{DateTimeOffset.Now:O} | KeyboardHookLifecycle | reinstall starting | foreground={foreground}");
+        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | HookLifecycle | stage=ManualReinstallTimerFired | mode=Manual | requestId=M{requestId} | foreground={foreground}");
+        QueueDiagnostic($"{DateTimeOffset.Now:O} | KeyboardHookLifecycle | stage=ReinstallStarting | mode=Manual | requestId=M{requestId} | foreground={foreground} | generation={_keyboardHookGeneration + 1}");
 
         try
         {
             _keyboardHookDiagnostics.Reinstall();
+            _keyboardHookGeneration++;
+            _firstCallbackLoggedGeneration = Math.Min(_firstCallbackLoggedGeneration, _keyboardHookGeneration - 1);
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | HookLifecycle | stage=HookGenerationChanged | mode=Manual | requestId=M{requestId} | generation={_keyboardHookGeneration}");
+            QueueDiagnostic($"{DateTimeOffset.Now:O} | KeyboardHookLifecycle | stage=ReinstallCompleted | mode=Manual | requestId=M{requestId} | generation={_keyboardHookGeneration}");
             SetStatus("KeyboardHook reinstalled");
         }
         catch (Exception exception)
         {
-            QueueDiagnostic($"{DateTimeOffset.Now:O} | KeyboardHookLifecycle | reinstall failed | error={exception.Message}");
+            QueueDiagnostic($"{DateTimeOffset.Now:O} | KeyboardHookLifecycle | stage=ReinstallFailed | mode=Manual | requestId=M{requestId} | error={exception.Message}");
             SetStatus($"KeyboardHook reinstall failed: {exception.Message}");
         }
     }
@@ -595,8 +659,54 @@ public partial class MainWindow : Window
         var foreground = GetForegroundWindowSummary();
         var line =
             $"{diagnostic.Timestamp:O} | KeyboardHook | Foreground={foreground} | VK=0x{diagnostic.VirtualKey:X2} " +
-            $"| Scan=0x{diagnostic.ScanCode:X2} | Flags=0x{diagnostic.Flags:X8} | Extra=0x{diagnostic.ExtraInfo:X} | Tick={diagnostic.TickTimestamp} | {classification} | {syntheticInfo} | {decision} | {diagnostic.State}";
+            $"| Scan=0x{diagnostic.ScanCode:X2} | Flags=0x{diagnostic.Flags:X8} | Extra=0x{diagnostic.ExtraInfo:X} | Tick={diagnostic.TickTimestamp} | Extended={diagnostic.IsExtended} | Injected={diagnostic.IsInjectedFlag} | CaptureBefore={diagnostic.CaptureStateBefore} | CaptureAfter={diagnostic.CaptureStateAfter} | Modifiers={diagnostic.ModifierState} | SuppressedKeys={diagnostic.SuppressedKeys} | Shortcut={diagnostic.RecognizedShortcut ?? "(none)"} | ShortcutCount={diagnostic.ShortcutRecognitionCount} | {classification} | {syntheticInfo} | {decision} | {diagnostic.State}";
         QueueDiagnostic(line);
+
+        if (_keyboardHookGeneration > _firstCallbackLoggedGeneration)
+        {
+            _firstCallbackLoggedGeneration = _keyboardHookGeneration;
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | KeyboardHookLifecycle | stage=FirstCallbackAfterInstall | generation={_keyboardHookGeneration} | vk=0x{diagnostic.VirtualKey:X2} | state={diagnostic.State}");
+        }
+
+        if (diagnostic.RecognizedShortcut is not null)
+        {
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCapture | stage=Recognized | shortcut={diagnostic.RecognizedShortcut} | count={diagnostic.ShortcutRecognitionCount}");
+        }
+    }
+
+    private bool IsShortcutCaptureEligible()
+    {
+        var shortcutEnabled = Volatile.Read(ref _shortcutCaptureEnabledSnapshot);
+        var eligible = Volatile.Read(ref _interceptionEligibleSnapshot);
+        return shortcutEnabled && eligible;
+    }
+
+    private void HandleShortcutCaptureSnapshotChanged(WindowsShortcutCaptureSnapshot snapshot)
+    {
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.BeginInvoke(() => HandleShortcutCaptureSnapshotChanged(snapshot));
+            return;
+        }
+
+        _shortcutCaptureSnapshot = snapshot;
+        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCapture | stage=StateTransition | state={snapshot.State} | modifiers={snapshot.ModifierState} | suppressed={snapshot.SuppressedKeys} | last={snapshot.LastRecognizedShortcut ?? "(none)"} | count={snapshot.RecognitionCount}");
+        UpdateShortcutCaptureStatusUi();
+    }
+
+    private void UpdateShortcutCaptureStatusUi()
+    {
+        var shortcutEnabled = IsShortcutCaptureEnabled();
+        var eligible = Volatile.Read(ref _interceptionEligibleSnapshot);
+        var snapshot = _shortcutCaptureSnapshot;
+
+        ShortcutCaptureEnabledStateStatusText.Text = $"Shortcut capture enabled: {(shortcutEnabled ? "Yes" : "No")}";
+        ShortcutCaptureEligibilityStateStatusText.Text = $"Shortcut capture eligible (full-screen RDP policy): {(eligible ? "Yes" : "No")}";
+        ShortcutCaptureStateStatusText.Text = $"Capture state: {snapshot.State}";
+        ShortcutCaptureModifiersStatusText.Text = $"Pressed modifiers: {snapshot.ModifierState}";
+        ShortcutCaptureSuppressedKeysStatusText.Text = $"Suppressed keys: {snapshot.SuppressedKeys}";
+        ShortcutCaptureLastShortcutStatusText.Text = $"Last shortcut: {snapshot.LastRecognizedShortcut ?? "(none)"}";
+        ShortcutCaptureRecognitionCountStatusText.Text = $"Shortcut recognitions: {snapshot.RecognitionCount}";
     }
 
     private void AddDirectHidDiagnostic(DirectHidDiagnostics.DirectHidDiagnosticEvent diagnostic)
@@ -628,13 +738,131 @@ public partial class MainWindow : Window
         QueueDiagnostic(line);
     }
 
+    private void DiagnosticFilterTextChanged(object sender, System.Windows.Controls.TextChangedEventArgs e)
+    {
+        RefreshDiagnosticDisplayFromRetained();
+    }
+
+    private void DiagnosticFilterSelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
+    {
+        if (_initializingUi)
+        {
+            return;
+        }
+
+        RefreshDiagnosticDisplayFromRetained();
+    }
+
+    private void DiagnosticFilterToggleChanged(object sender, RoutedEventArgs e)
+    {
+        if (_initializingUi)
+        {
+            return;
+        }
+
+        RefreshDiagnosticDisplayFromRetained();
+    }
+
+    private void PauseDiagnosticsDisplayChanged(object sender, RoutedEventArgs e)
+    {
+        _pauseDiagnosticDisplay = PauseDiagnosticsDisplayCheckBox.IsChecked == true;
+        if (!_pauseDiagnosticDisplay)
+        {
+            RefreshDiagnosticDisplayFromRetained();
+        }
+
+        SetStatus(_pauseDiagnosticDisplay
+            ? "Diagnostic display updates paused; event collection continues"
+            : "Diagnostic display updates resumed");
+    }
+
+    private void RefreshDiagnosticDisplayFromRetained()
+    {
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.BeginInvoke(RefreshDiagnosticDisplayFromRetained);
+            return;
+        }
+
+        DiagnosticList.Items.Clear();
+        var retained = _boundedLog.Entries;
+        for (var index = retained.Count - 1; index >= 0; index--)
+        {
+            var entry = retained[index];
+            if (!ShouldDisplayDiagnosticEntry(entry))
+            {
+                continue;
+            }
+
+            DiagnosticList.Items.Add(entry);
+        }
+
+        _lastRenderedDiagnosticSequence = _diagnosticEventSequence;
+    }
+
+    private bool ShouldDisplayDiagnosticEntry(string line)
+    {
+        var source = ExtractDiagnosticSource(line);
+        var isLifecycleDiagnostic = IsLifecycleDiagnosticSource(source);
+
+        if (MediaOnlyCheckBox.IsChecked == true &&
+            !isLifecycleDiagnostic &&
+            !line.Contains("Candidate=", StringComparison.OrdinalIgnoreCase) &&
+            !line.Contains("TrackedMediaVk", StringComparison.OrdinalIgnoreCase) &&
+            !line.Contains("| DirectHid |", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (KeyboardCheckBox.IsChecked != true &&
+            line.Contains("| KeyboardHook |", StringComparison.OrdinalIgnoreCase) &&
+            line.Contains("NonMediaVk", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var textFilter = FilterTextBox.Text.Trim();
+        if (!string.IsNullOrWhiteSpace(textFilter) &&
+            !line.Contains(textFilter, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var sourceFilter = (DiagnosticSourceFilterComboBox.SelectedItem as System.Windows.Controls.ComboBoxItem)?.Content?.ToString() ?? "All sources";
+        if (!string.Equals(sourceFilter, "All sources", StringComparison.OrdinalIgnoreCase) &&
+            !line.Contains($"| {sourceFilter} |", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var severityFilter = (DiagnosticSeverityFilterComboBox.SelectedItem as System.Windows.Controls.ComboBoxItem)?.Content?.ToString() ?? "All severity";
+        if (!string.Equals(severityFilter, "All severity", StringComparison.OrdinalIgnoreCase) &&
+            !line.Contains($"| severity={severityFilter}", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return true;
+    }
+
+    private static bool IsLifecycleDiagnosticSource(string source)
+    {
+        return DiagnosticSourceClassifier.IsLifecycleOperational(source);
+    }
+
     private void BatchTimer_Tick(object? sender, EventArgs e)
     {
         KeyboardHookCallbackCountText.Text = $"Hook callbacks={_keyboardHookDiagnostics.CallbackInvocationCount}";
+        UpdateEligibilityStatusUi();
 
-        var count = Math.Min(_pendingEntries.Count, 100);
-        for (var index = 0; index < count && _pendingEntries.TryDequeue(out var entry); index++)
+        var count = Math.Min(_pendingDisplayEntries.Count, 100);
+        for (var index = 0; index < count && _pendingDisplayEntries.TryDequeue(out var entry); index++)
         {
+            if (_pauseDiagnosticDisplay)
+            {
+                break;
+            }
+
             DiagnosticList.Items.Insert(0, entry);
         }
 
@@ -642,6 +870,57 @@ public partial class MainWindow : Window
         {
             DiagnosticList.Items.RemoveAt(DiagnosticList.Items.Count - 1);
         }
+
+        if (!_pauseDiagnosticDisplay && AutoScrollDiagnosticsCheckBox.IsChecked == true && DiagnosticList.Items.Count > 0)
+        {
+            DiagnosticList.ScrollIntoView(DiagnosticList.Items[0]);
+        }
+    }
+
+    private void StartPeriodicEligibilityEvaluation()
+    {
+        if (_periodicEligibilityTimer is not null)
+        {
+            return;
+        }
+
+        _periodicEligibilityTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher)
+        {
+            Interval = TimeSpan.FromMilliseconds(250)
+        };
+        _periodicEligibilityTimer.Tick += PeriodicEligibilityTimer_Tick;
+        _periodicEligibilityTimer.Start();
+        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | HookLifecycle | stage=PeriodicEligibilityStarted | intervalMs=250");
+    }
+
+    private void StopPeriodicEligibilityEvaluation()
+    {
+        if (_periodicEligibilityTimer is null)
+        {
+            return;
+        }
+
+        _periodicEligibilityTimer.Stop();
+        _periodicEligibilityTimer.Tick -= PeriodicEligibilityTimer_Tick;
+        _periodicEligibilityTimer = null;
+        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | HookLifecycle | stage=PeriodicEligibilityStopped");
+    }
+
+    private void PeriodicEligibilityTimer_Tick(object? sender, EventArgs e)
+    {
+        Interlocked.Increment(ref _periodicEligibilityEvaluationCount);
+        RefreshRdpInterceptionSnapshot("PeriodicEvaluation");
+    }
+
+    private void UpdateEligibilityStatusUi()
+    {
+        var snapshot = GetLastRdpSnapshot();
+        ForegroundWindowStatusText.Text = $"Foreground: {snapshot.ForegroundProcessName}({snapshot.ForegroundProcessId}) hwnd=0x{snapshot.ForegroundWindowHandle:X} root=0x{snapshot.RootWindowHandle:X}";
+        FullScreenClassificationStatusText.Text = $"Full-screen: {(snapshot.IsFullScreen ? "Yes" : "No")} ({snapshot.FullScreenReason})";
+        InterceptionEligibilityStatusText.Text = $"Interception eligible: {(snapshot.Eligible ? "Yes" : "No")} ({snapshot.EligibilityReason})";
+        EligibilityEvaluationTimingStatusText.Text = $"Last eval: {(_lastEligibilityEvaluationAt == default ? "(none)" : _lastEligibilityEvaluationAt.ToString("O"))} | Last transition: {(_lastEligibilityTransitionAt == default ? "(none)" : _lastEligibilityTransitionAt.ToString("O"))}";
+        EligibilityTransitionStatusText.Text = $"Last transition source: {_lastEligibilityTransitionSource} | transitions={Interlocked.Read(ref _eligibilityTransitionCount)}";
+        WindowEventCountersStatusText.Text = $"Foreground events={Interlocked.Read(ref _foregroundNotificationCount)} | Location events={Interlocked.Read(ref _locationNotificationCount)} | Periodic evals={Interlocked.Read(ref _periodicEligibilityEvaluationCount)}";
     }
 
     private void DirectHidRefresh_Click(object sender, RoutedEventArgs e)
@@ -714,6 +993,7 @@ public partial class MainWindow : Window
         try
         {
             ApplyKeyboardHookOptions();
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | HookLifecycle | stage=KeyboardHookToggleRequested | mode=DirectToggle | enabled={KeyboardHookEnabledCheckBox.IsChecked == true}");
             if (KeyboardHookEnabledCheckBox.IsChecked == true)
             {
                 _keyboardHookDiagnostics.Enable();
@@ -721,6 +1001,12 @@ public partial class MainWindow : Window
             else
             {
                 _keyboardHookDiagnostics.Disable();
+            }
+
+            if (KeyboardHookEnabledCheckBox.IsChecked == true)
+            {
+                _keyboardHookGeneration++;
+                QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | HookLifecycle | stage=HookGenerationChanged | mode=DirectToggle | generation={_keyboardHookGeneration}");
             }
         }
         catch (Exception exception)
@@ -751,13 +1037,45 @@ public partial class MainWindow : Window
         }
 
         PersistRequireFullScreenSetting();
+        PersistShortcutCaptureSetting();
         ApplyKeyboardHookOptions();
         UpdateDispatchConfigurationSnapshot();
         _keyboardHookDiagnostics.InterceptionSnapshotProvider = GetLastRdpSnapshot;
         SetStatus(
             $"KeyboardHook suppression {(SuppressMediaKeysCheckBox.IsChecked == true ? "enabled" : "disabled")}; " +
             $"RDP foreground only {(RdpForegroundOnlyCheckBox.IsChecked == true ? "enabled" : "disabled")}; " +
-            $"Require full-screen RDP {(RequireFullScreenRdpCheckBox.IsChecked == true ? "enabled" : "disabled")}");
+            $"Require full-screen RDP {(RequireFullScreenRdpCheckBox.IsChecked == true ? "enabled" : "disabled")}; " +
+            $"Shortcut capture {(IsShortcutCaptureEnabled() ? "enabled" : "disabled")}");
+
+        QueueDispatchDiagnostic(
+            $"{DateTimeOffset.Now:O} | HookLifecycle | stage=HookDemandStateChanged | suppressMedia={SuppressMediaKeysCheckBox.IsChecked == true} | shortcutCapture={IsShortcutCaptureEnabled()} | demand={IsHookDemandEnabled(out _, out _)} | autoManagement={EnableAutomaticHookManagementCheckBox.IsChecked == true}");
+
+        var demandEnabled = IsHookDemandEnabled(out var mediaEnabled, out var shortcutEnabled);
+        if (EnableAutomaticHookManagementCheckBox.IsChecked == true &&
+            demandEnabled &&
+            TryCreateForegroundSnapshot(RawInputInterop.GetForegroundWindow(), out var currentForeground) &&
+            currentForeground.IsRdpClient &&
+            currentForeground.IsInterceptionEligible)
+        {
+            var decision = _hookLifecyclePolicyState.EvaluateForegroundChange(
+                true,
+                KeyboardHookEnabledCheckBox.IsChecked == true,
+                demandEnabled,
+                currentForeground,
+                ParseAutomaticHookDelayMilliseconds());
+
+            if (decision.CancelPendingReinstall)
+            {
+                CancelAutomaticReinstall($"OptionChanged:{decision.Reason}");
+            }
+
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | HookLifecycle | stage=PolicyDecision | trigger=OptionChangedDemandEnabled | reason={decision.Reason} | schedule={decision.ScheduleReinstall} | cancelPending={decision.CancelPendingReinstall}");
+
+            if (decision.ScheduleReinstall)
+            {
+                ScheduleAutomaticReinstall(decision, "OptionChangedDemandEnabled", mediaEnabled, shortcutEnabled);
+            }
+        }
     }
 
     private void EnableLocalMediaActionsChanged(object sender, RoutedEventArgs e)
@@ -816,10 +1134,12 @@ public partial class MainWindow : Window
 
         if (EnableAutomaticHookManagementCheckBox.IsChecked == true)
         {
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | HookLifecycle | stage=AutomaticManagementEnabled");
             StartAutomaticHookManagement();
         }
         else
         {
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | HookLifecycle | stage=AutomaticManagementDisabled");
             StopAutomaticHookManagement("AutomaticManagementDisabledByUser");
         }
     }
@@ -891,6 +1211,17 @@ public partial class MainWindow : Window
         {
             if (eventType == RawInputInterop.EVENT_SYSTEM_FOREGROUND)
             {
+                Interlocked.Increment(ref _foregroundNotificationCount);
+            }
+            else if (eventType == RawInputInterop.EVENT_OBJECT_LOCATIONCHANGE)
+            {
+                Interlocked.Increment(ref _locationNotificationCount);
+            }
+
+            LogWindowEventDiagnostic("Received", eventType, hwnd, idObject, idChild, eventThread, eventTime, null);
+
+            if (eventType == RawInputInterop.EVENT_SYSTEM_FOREGROUND)
+            {
                 HandleForegroundChanged(hwnd);
                 return;
             }
@@ -902,23 +1233,72 @@ public partial class MainWindow : Window
         });
     }
 
+    private void LogWindowEventDiagnostic(string stage, uint eventType, IntPtr hwnd, int idObject, int idChild, uint eventThread, uint eventTime, string? reason)
+    {
+        if (!_verboseWindowEventDiagnosticsEnabled)
+        {
+            return;
+        }
+
+        var foreground = RawInputInterop.GetForegroundWindow();
+        var eventRoot = hwnd == IntPtr.Zero ? IntPtr.Zero : RawInputInterop.GetAncestor(hwnd, RawInputInterop.GA_ROOT);
+        var foregroundRoot = foreground == IntPtr.Zero ? IntPtr.Zero : RawInputInterop.GetAncestor(foreground, RawInputInterop.GA_ROOT);
+        RawInputInterop.GetWindowThreadProcessId(hwnd, out var eventPid);
+        RawInputInterop.GetWindowThreadProcessId(foreground, out var foregroundPid);
+        var eventProcess = ResolveProcessNameSafe((int)eventPid);
+        var foregroundProcess = ResolveProcessNameSafe((int)foregroundPid);
+        var eventName = eventType switch
+        {
+            RawInputInterop.EVENT_SYSTEM_FOREGROUND => "EVENT_SYSTEM_FOREGROUND",
+            RawInputInterop.EVENT_OBJECT_LOCATIONCHANGE => "EVENT_OBJECT_LOCATIONCHANGE",
+            _ => $"0x{eventType:X}"
+        };
+
+        QueueDispatchDiagnostic(
+            $"{DateTimeOffset.Now:O} | HookLifecycle | stage=WindowEvent{stage} | event={eventName} | hwnd=0x{hwnd.ToInt64():X} | objectId={idObject} | childId={idChild} | eventThread={eventThread} | eventTime={eventTime} | eventRoot=0x{eventRoot.ToInt64():X} | foregroundHwnd=0x{foreground.ToInt64():X} | foregroundRoot=0x{foregroundRoot.ToInt64():X} | eventProcess={eventProcess}({eventPid}) | foregroundProcess={foregroundProcess}({foregroundPid}) | accepted={string.IsNullOrEmpty(reason)} | ignoreReason={reason ?? "(none)"}");
+    }
+
+    private static string ResolveProcessNameSafe(int processId)
+    {
+        if (processId <= 0)
+        {
+            return "(unknown)";
+        }
+
+        try
+        {
+            return Process.GetProcessById(processId).ProcessName;
+        }
+        catch
+        {
+            return "(unknown)";
+        }
+    }
+
     private void HandleForegroundChanged(IntPtr hwnd)
     {
         RefreshRdpInterceptionSnapshot("ForegroundChanged");
 
         if (!TryCreateForegroundSnapshot(hwnd, out var snapshot))
         {
+            LogWindowEventDiagnostic("Ignored", RawInputInterop.EVENT_SYSTEM_FOREGROUND, hwnd, unchecked((int)RawInputInterop.OBJID_WINDOW), 0, 0, 0, "ProcessUnavailable");
             QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AutoHookLifecycle | stage=ForegroundIgnored | reason=ProcessUnavailable");
             return;
         }
 
+        LogWindowEventDiagnostic("Accepted", RawInputInterop.EVENT_SYSTEM_FOREGROUND, hwnd, unchecked((int)RawInputInterop.OBJID_WINDOW), 0, 0, 0, null);
+
         QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AutoHookLifecycle | stage=ForegroundChanged | process={snapshot.ProcessName} | hwnd=0x{snapshot.WindowHandle:X} | isRdp={snapshot.IsRdpClient}");
 
+        var demandEnabled = IsHookDemandEnabled(out var mediaEnabled, out var shortcutEnabled);
         var decision = _hookLifecyclePolicyState.EvaluateForegroundChange(
             EnableAutomaticHookManagementCheckBox.IsChecked == true,
             KeyboardHookEnabledCheckBox.IsChecked == true,
+            demandEnabled,
             snapshot,
             ParseAutomaticHookDelayMilliseconds());
+
+        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | HookLifecycle | stage=PolicyDecision | trigger=ForegroundChanged | reason={decision.Reason} | schedule={decision.ScheduleReinstall} | cancelPending={decision.CancelPendingReinstall} | demand={demandEnabled} | mediaDemand={mediaEnabled} | shortcutDemand={shortcutEnabled} | process={snapshot.ProcessName} | hwnd=0x{snapshot.WindowHandle:X} | eligible={snapshot.IsInterceptionEligible}");
 
         if (decision.CancelPendingReinstall)
         {
@@ -927,7 +1307,11 @@ public partial class MainWindow : Window
 
         if (decision.ScheduleReinstall)
         {
-            ScheduleAutomaticReinstall(decision);
+            ScheduleAutomaticReinstall(decision, "ForegroundChanged", mediaEnabled, shortcutEnabled);
+        }
+        else if (decision.Reason is "ScheduledDemandEnabled" or "RescheduledDemandEnabled")
+        {
+            ScheduleAutomaticReinstall(decision, "DemandEnabled", mediaEnabled, shortcutEnabled);
         }
         else if (decision.Reason is "CoalescedDuplicateForeground" or "CoalescedUnchangedForeground")
         {
@@ -939,12 +1323,14 @@ public partial class MainWindow : Window
     {
         if (idObject != unchecked((int)RawInputInterop.OBJID_WINDOW))
         {
+            LogWindowEventDiagnostic("Ignored", RawInputInterop.EVENT_OBJECT_LOCATIONCHANGE, hwnd, idObject, 0, 0, 0, "ObjectIdNotWindow");
             return;
         }
 
         var foreground = RawInputInterop.GetForegroundWindow();
         if (foreground == IntPtr.Zero)
         {
+            LogWindowEventDiagnostic("Ignored", RawInputInterop.EVENT_OBJECT_LOCATIONCHANGE, hwnd, idObject, 0, 0, 0, "ForegroundUnavailable");
             return;
         }
 
@@ -952,17 +1338,22 @@ public partial class MainWindow : Window
         var eventRoot = RawInputInterop.GetAncestor(hwnd, RawInputInterop.GA_ROOT);
         if (foregroundRoot == IntPtr.Zero || eventRoot == IntPtr.Zero || foregroundRoot != eventRoot)
         {
+            LogWindowEventDiagnostic("Ignored", RawInputInterop.EVENT_OBJECT_LOCATIONCHANGE, hwnd, idObject, 0, 0, 0, "RootMismatch");
             return;
         }
 
         RefreshRdpInterceptionSnapshot("LocationChanged");
+        LogWindowEventDiagnostic("Accepted", RawInputInterop.EVENT_OBJECT_LOCATIONCHANGE, hwnd, idObject, 0, 0, 0, null);
+        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | HookLifecycle | stage=ForegroundLocationChanged | hwnd=0x{hwnd.ToInt64():X} | objectId={idObject}");
     }
 
-    private void ScheduleAutomaticReinstall(HookLifecycleDecision decision)
+    private void ScheduleAutomaticReinstall(HookLifecycleDecision decision, string triggerReason, bool mediaEnabled, bool shortcutEnabled)
     {
         CancelAutomaticReinstall("Reschedule");
 
         _pendingAutomaticReinstallTarget = decision.Foreground;
+        _autoReinstallRequestId++;
+        var requestId = _autoReinstallRequestId;
         _automaticHookReinstallTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher)
         {
             Interval = TimeSpan.FromMilliseconds(Math.Max(0, decision.DelayMilliseconds))
@@ -970,8 +1361,12 @@ public partial class MainWindow : Window
         _automaticHookReinstallTimer.Tick += AutomaticHookReinstallTimer_Tick;
         _automaticHookReinstallTimer.Start();
 
+        var eligible = Volatile.Read(ref _interceptionEligibleSnapshot);
+
         QueueDispatchDiagnostic(
-            $"{DateTimeOffset.Now:O} | AutoHookLifecycle | stage=ReinstallScheduled | reason={decision.Reason} | delayMs={decision.DelayMilliseconds} | process={decision.Foreground.ProcessName} | hwnd=0x{decision.Foreground.WindowHandle:X}");
+            $"{DateTimeOffset.Now:O} | AutoHookLifecycle | stage=ReinstallScheduled | mode=Automatic | requestId=A{requestId} | trigger={triggerReason} | reason={decision.Reason} | delayMs={decision.DelayMilliseconds} | process={decision.Foreground.ProcessName} | hwnd=0x{decision.Foreground.WindowHandle:X} | eligible={eligible} | mediaDemand={mediaEnabled} | shortcutDemand={shortcutEnabled} | generation={_keyboardHookGeneration + 1}");
+        QueueDispatchDiagnostic(
+            $"{DateTimeOffset.Now:O} | HookLifecycle | stage=AutomaticReinstallRequested | mode=Automatic | requestId=A{requestId} | trigger={triggerReason} | reason={decision.Reason} | delayMs={decision.DelayMilliseconds} | process={decision.Foreground.ProcessName} | hwnd=0x{decision.Foreground.WindowHandle:X} | eligible={eligible} | demand={(mediaEnabled || shortcutEnabled)}");
     }
 
     private void CancelAutomaticReinstall(string reason)
@@ -987,7 +1382,7 @@ public partial class MainWindow : Window
         _pendingAutomaticReinstallTarget = null;
         _hookLifecyclePolicyState.MarkPendingConsumed();
 
-        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AutoHookLifecycle | stage=ReinstallCancelled | reason={reason}");
+        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AutoHookLifecycle | stage=ReinstallCancelled | mode=Automatic | reason={reason}");
     }
 
     private void AutomaticHookReinstallTimer_Tick(object? sender, EventArgs e)
@@ -997,6 +1392,8 @@ public partial class MainWindow : Window
             return;
         }
 
+        var startedAt = DateTimeOffset.UtcNow;
+
         _automaticHookReinstallTimer.Stop();
         _automaticHookReinstallTimer.Tick -= AutomaticHookReinstallTimer_Tick;
         _automaticHookReinstallTimer = null;
@@ -1004,6 +1401,8 @@ public partial class MainWindow : Window
         var target = _pendingAutomaticReinstallTarget;
         _pendingAutomaticReinstallTarget = null;
         _hookLifecyclePolicyState.MarkPendingConsumed();
+
+        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | HookLifecycle | stage=AutomaticReinstallTimerFired | mode=Automatic | expectedKey={target?.Key ?? "(none)"}");
 
         if (target is null)
         {
@@ -1013,9 +1412,12 @@ public partial class MainWindow : Window
 
         if (!TryCreateForegroundSnapshot(RawInputInterop.GetForegroundWindow(), out var currentForeground))
         {
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | HookLifecycle | stage=EligibilityRevalidation | result=Unavailable | reason=CurrentForegroundUnavailable");
             QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AutoHookLifecycle | stage=ReinstallSkipped | reason=CurrentForegroundUnavailable");
             return;
         }
+
+        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | HookLifecycle | stage=EligibilityRevalidation | result=Available | process={currentForeground.ProcessName} | hwnd=0x{currentForeground.WindowHandle:X} | eligible={currentForeground.IsInterceptionEligible} | reason={currentForeground.EligibilityReason}");
 
         if (!currentForeground.IsRdpClient)
         {
@@ -1041,15 +1443,33 @@ public partial class MainWindow : Window
             return;
         }
 
+        var captureSnapshot = _keyboardHookDiagnostics.CurrentShortcutCaptureSnapshot;
+        if (captureSnapshot.IsCaptureActiveOrDraining)
+        {
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AutoHookLifecycle | stage=ReinstallDeferred | reason=ShortcutCaptureActive | captureState={captureSnapshot.State} | suppressed={captureSnapshot.SuppressedKeys}");
+            var demandEnabled = IsHookDemandEnabled(out var mediaEnabled, out var shortcutEnabled);
+            var deferredDecision = new HookLifecycleDecision(
+                ScheduleReinstall: true,
+                CancelPendingReinstall: false,
+                Reason: "DeferredShortcutCaptureActive",
+                Foreground: currentForeground,
+                DelayMilliseconds: ParseAutomaticHookDelayMilliseconds());
+            ScheduleAutomaticReinstall(deferredDecision, "DeferredShortcutCapture", mediaEnabled, shortcutEnabled);
+            return;
+        }
+
         try
         {
-            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AutoHookLifecycle | stage=ReinstallStarting | process={currentForeground.ProcessName} | hwnd=0x{currentForeground.WindowHandle:X}");
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AutoHookLifecycle | stage=ReinstallStarting | mode=Automatic | process={currentForeground.ProcessName} | hwnd=0x{currentForeground.WindowHandle:X} | generation={_keyboardHookGeneration + 1}");
             _keyboardHookDiagnostics.Reinstall();
-            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AutoHookLifecycle | stage=ReinstallCompleted | process={currentForeground.ProcessName} | hwnd=0x{currentForeground.WindowHandle:X}");
+            _keyboardHookGeneration++;
+            _firstCallbackLoggedGeneration = Math.Min(_firstCallbackLoggedGeneration, _keyboardHookGeneration - 1);
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | HookLifecycle | stage=HookGenerationChanged | mode=Automatic | generation={_keyboardHookGeneration} | elapsedMs={(DateTimeOffset.UtcNow - startedAt).TotalMilliseconds:F3}");
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AutoHookLifecycle | stage=ReinstallCompleted | mode=Automatic | process={currentForeground.ProcessName} | hwnd=0x{currentForeground.WindowHandle:X} | generation={_keyboardHookGeneration}");
         }
         catch (Exception exception)
         {
-            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AutoHookLifecycle | stage=ReinstallFailed | error={exception.Message}");
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AutoHookLifecycle | stage=ReinstallFailed | mode=Automatic | error={exception.Message}");
             SetStatus($"Automatic hook reinstall failed: {exception.Message}");
         }
     }
@@ -1099,7 +1519,10 @@ public partial class MainWindow : Window
     private void RefreshRdpInterceptionSnapshot(string reason)
     {
         var snapshot = _rdpWindowStateMonitor.CaptureSnapshot();
+        var previousSnapshot = GetLastRdpSnapshot();
         SetLastRdpSnapshot(snapshot);
+        _lastEligibilityEvaluationAt = DateTimeOffset.UtcNow;
+        var demandEnabled = IsHookDemandEnabled(out var mediaEnabled, out var shortcutEnabled);
 
         var rdpForegroundOnly = Volatile.Read(ref _rdpForegroundOnlySnapshot);
         var requireFullScreen = Volatile.Read(ref _requireFullScreenRdpSnapshot);
@@ -1117,16 +1540,15 @@ public partial class MainWindow : Window
         Volatile.Write(ref _rdpForegroundSnapshot, snapshot.IsRdpProcess);
 
         var transitionKey =
-            $"root=0x{snapshot.RootWindowHandle:X};eligible={eligible};fs={snapshot.IsFullScreen};reason={snapshot.EligibilityReason};pid={snapshot.ForegroundProcessId}";
-        if (!string.Equals(_lastEligibilityLogKey, transitionKey, StringComparison.Ordinal))
+            new RdpEligibilityTransitionState(snapshot.RootWindowHandle, eligible, snapshot.IsFullScreen, snapshot.EligibilityReason, snapshot.ForegroundProcessId).Key;
+        if (RdpEligibilityTransitionTracker.IsTransition(_lastEligibilityLogKey, new RdpEligibilityTransitionState(snapshot.RootWindowHandle, eligible, snapshot.IsFullScreen, snapshot.EligibilityReason, snapshot.ForegroundProcessId)))
         {
             _lastEligibilityLogKey = transitionKey;
             QueueDispatchDiagnostic(
                 $"{DateTimeOffset.Now:O} | InterceptionEligibility | stage=Transition | trigger={reason} | proc={snapshot.ForegroundProcessName}({snapshot.ForegroundProcessId}) | hwnd=0x{snapshot.ForegroundWindowHandle:X} | root=0x{snapshot.RootWindowHandle:X} | class={snapshot.RootClassName} | style=0x{snapshot.WindowStyle:X8} | exStyle=0x{snapshot.WindowExStyle:X8} | zoomed={snapshot.IsZoomed} | iconic={snapshot.IsIconic} | winBounds={FormatRect(snapshot.WindowLeft, snapshot.WindowTop, snapshot.WindowRight, snapshot.WindowBottom)} | frameBounds={FormatRect(snapshot.ExtendedFrameLeft, snapshot.ExtendedFrameTop, snapshot.ExtendedFrameRight, snapshot.ExtendedFrameBottom)} | monBounds={FormatRect(snapshot.MonitorLeft, snapshot.MonitorTop, snapshot.MonitorRight, snapshot.MonitorBottom)} | monWork={FormatRect(snapshot.MonitorWorkLeft, snapshot.MonitorWorkTop, snapshot.MonitorWorkRight, snapshot.MonitorWorkBottom)} | virtualBounds={FormatRect(snapshot.VirtualLeft, snapshot.VirtualTop, snapshot.VirtualRight, snapshot.VirtualBottom)} | spansVirtual={snapshot.SpansMultipleMonitors} | fullScreen={snapshot.IsFullScreen} | fullScreenReason={snapshot.FullScreenReason} | eligible={eligible} | eligibleReason={decision.SuppressionReason}");
         }
 
-        if (KeyboardHookSuppressionPolicy.IsRdpForegroundProcess(snapshot.ForegroundProcessName) &&
-            EnableAutomaticHookManagementCheckBox.IsChecked == true)
+        if (EnableAutomaticHookManagementCheckBox.IsChecked == true)
         {
             var lifecycleSnapshot = new ForegroundSnapshot(
                 snapshot.ForegroundProcessName,
@@ -1136,8 +1558,11 @@ public partial class MainWindow : Window
             var lifecycleDecision = _hookLifecyclePolicyState.EvaluateForegroundChange(
                 true,
                 KeyboardHookEnabledCheckBox.IsChecked == true,
+                demandEnabled,
                 lifecycleSnapshot,
                 ParseAutomaticHookDelayMilliseconds());
+
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | HookLifecycle | stage=PolicyDecision | trigger={reason} | reason={lifecycleDecision.Reason} | schedule={lifecycleDecision.ScheduleReinstall} | cancelPending={lifecycleDecision.CancelPendingReinstall} | demand={demandEnabled} | mediaDemand={mediaEnabled} | shortcutDemand={shortcutEnabled}");
 
             if (lifecycleDecision.CancelPendingReinstall)
             {
@@ -1146,9 +1571,11 @@ public partial class MainWindow : Window
 
             if (lifecycleDecision.ScheduleReinstall)
             {
-                ScheduleAutomaticReinstall(lifecycleDecision);
+                ScheduleAutomaticReinstall(lifecycleDecision, reason, mediaEnabled, shortcutEnabled);
             }
         }
+
+        UpdateShortcutCaptureStatusUi();
     }
 
     private static string FormatRect(int left, int top, int right, int bottom)
@@ -2117,9 +2544,12 @@ public partial class MainWindow : Window
     {
         DiagnosticList.Items.Clear();
         _boundedLog.Clear();
-        while (_pendingEntries.TryDequeue(out _))
+        while (_pendingDisplayEntries.TryDequeue(out _))
         {
         }
+
+        _diagnosticEventSequence = 0;
+        _lastRenderedDiagnosticSequence = 0;
     }
 
     private void Copy_Click(object sender, RoutedEventArgs e)
@@ -2138,9 +2568,67 @@ public partial class MainWindow : Window
         }
     }
 
+    private void CopySelected_Click(object sender, RoutedEventArgs e)
+    {
+        var selected = DiagnosticList.SelectedItems.Cast<object>()
+            .Select(item => item?.ToString() ?? string.Empty)
+            .Where(item => !string.IsNullOrWhiteSpace(item))
+            .ToArray();
+        if (selected.Length == 0)
+        {
+            SetStatus("No diagnostic entries selected");
+            return;
+        }
+
+        Clipboard.SetText(string.Join(Environment.NewLine, selected));
+        SetStatus($"Copied {selected.Length} selected diagnostic entr{(selected.Length == 1 ? "y" : "ies")}");
+    }
+
+    private void CopyRetained_Click(object sender, RoutedEventArgs e)
+    {
+        var retained = _boundedLog.Entries.ToArray();
+        if (retained.Length == 0)
+        {
+            SetStatus("No retained diagnostic entries to copy");
+            return;
+        }
+
+        Clipboard.SetText(string.Join(Environment.NewLine, retained));
+        SetStatus($"Copied {retained.Length} retained diagnostic entr{(retained.Length == 1 ? "y" : "ies")}");
+    }
+
+    private void SaveRetained_Click(object sender, RoutedEventArgs e)
+    {
+        var retained = _boundedLog.Entries.ToArray();
+        if (retained.Length == 0)
+        {
+            SetStatus("No retained diagnostic entries to save");
+            return;
+        }
+
+        var dialog = new SaveFileDialog
+        {
+            Title = "Save retained diagnostics",
+            Filter = "Text files (*.txt)|*.txt|All files (*.*)|*.*",
+            FileName = $"LocalMediaController-Diagnostics-{DateTime.Now:yyyyMMdd-HHmmss}.txt",
+            AddExtension = true,
+            DefaultExt = "txt"
+        };
+
+        if (dialog.ShowDialog(this) != true)
+        {
+            return;
+        }
+
+        File.WriteAllText(dialog.FileName, string.Join(Environment.NewLine, retained));
+        SetStatus($"Saved {retained.Length} retained diagnostic entries to {dialog.FileName}");
+    }
+
     private void Window_Closing(object? sender, CancelEventArgs e)
     {
         PersistRequireFullScreenSetting();
+        PersistShortcutCaptureSetting();
+        StopPeriodicEligibilityEvaluation();
 
         if (_keyboardHookReinstallTimer is not null)
         {
@@ -2175,6 +2663,7 @@ public partial class MainWindow : Window
         _dispatchWorker.Dispose();
         _directHidDiagnostics.Dispose();
         _keyboardHookDiagnostics.Dispose();
+        _keyboardHookDiagnostics.ShortcutCaptureSnapshotChanged -= HandleShortcutCaptureSnapshotChanged;
         _rawInputManager?.Dispose();
     }
 
@@ -2196,18 +2685,71 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (applyFilter)
+        _diagnosticEventSequence++;
+        var severity = line.Contains("error=", StringComparison.OrdinalIgnoreCase) ||
+                       line.Contains("failed", StringComparison.OrdinalIgnoreCase)
+            ? "Error"
+            : line.Contains("warning", StringComparison.OrdinalIgnoreCase) ||
+              line.Contains("skipped", StringComparison.OrdinalIgnoreCase) ||
+              line.Contains("deferred", StringComparison.OrdinalIgnoreCase)
+                ? "Warning"
+                : "Info";
+
+        var source = ExtractDiagnosticSource(line);
+        var foreground = GetFieldValue(line, "Foreground=") ?? "(n/a)";
+        var generation = GetFieldValue(line, "generation=") ?? "(n/a)";
+        var requestId = GetFieldValue(line, "requestId=") ?? "(n/a)";
+        var eventName = GetFieldValue(line, "stage=") ?? "(none)";
+        var normalizedLine =
+            $"{line} | severity={severity} | source={source} | event={eventName} | foregroundContext={foreground} | hookGeneration={generation} | correlationId={requestId}";
+
+        _boundedLog.Add(normalizedLine);
+
+        if (!applyFilter || ShouldDisplayDiagnosticEntry(normalizedLine))
         {
-            var filter = FilterTextBox.Text.Trim();
-            if (!string.IsNullOrWhiteSpace(filter) &&
-                !line.Contains(filter, StringComparison.OrdinalIgnoreCase))
-            {
-                return;
-            }
+            _pendingDisplayEntries.Enqueue(normalizedLine);
         }
 
-        _boundedLog.Add(line);
-        _pendingEntries.Enqueue(line);
+        if (!_pauseDiagnosticDisplay && _diagnosticEventSequence - _lastRenderedDiagnosticSequence > 300)
+        {
+            RefreshDiagnosticDisplayFromRetained();
+        }
+    }
+
+    private static string ExtractDiagnosticSource(string line)
+    {
+        var firstPipe = line.IndexOf('|');
+        if (firstPipe < 0)
+        {
+            return "Unknown";
+        }
+
+        var secondPipe = line.IndexOf('|', firstPipe + 1);
+        if (secondPipe < 0)
+        {
+            return "Unknown";
+        }
+
+        var source = line[(firstPipe + 1)..secondPipe].Trim();
+        return DiagnosticSourceClassifier.Normalize(source);
+    }
+
+    private static string? GetFieldValue(string line, string token)
+    {
+        var start = line.IndexOf(token, StringComparison.OrdinalIgnoreCase);
+        if (start < 0)
+        {
+            return null;
+        }
+
+        start += token.Length;
+        var end = line.IndexOf(" | ", start, StringComparison.OrdinalIgnoreCase);
+        if (end < 0)
+        {
+            end = line.Length;
+        }
+
+        return line[start..end].Trim();
     }
 
     private void LoadUserSettings()
@@ -2215,11 +2757,13 @@ public partial class MainWindow : Window
         try
         {
             RequireFullScreenRdpCheckBox.IsChecked = Properties.Settings.Default.RequireFullScreenRdpWindow;
+            CaptureWindowsKeyShortcutsOptionCheckBox.IsChecked = Properties.Settings.Default.CaptureWindowsKeyShortcuts;
         }
         catch (ConfigurationErrorsException exception)
         {
             QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | Settings | stage=LoadFailed | key=RequireFullScreenRdpWindow | error={exception.Message}");
             RequireFullScreenRdpCheckBox.IsChecked = true;
+            CaptureWindowsKeyShortcutsOptionCheckBox.IsChecked = false;
         }
     }
 
@@ -2233,6 +2777,19 @@ public partial class MainWindow : Window
         catch (ConfigurationErrorsException exception)
         {
             QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | Settings | stage=SaveFailed | key=RequireFullScreenRdpWindow | error={exception.Message}");
+        }
+    }
+
+    private void PersistShortcutCaptureSetting()
+    {
+        try
+        {
+            Properties.Settings.Default.CaptureWindowsKeyShortcuts = CaptureWindowsKeyShortcutsOptionCheckBox.IsChecked == true;
+            Properties.Settings.Default.Save();
+        }
+        catch (ConfigurationErrorsException exception)
+        {
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | Settings | stage=SaveFailed | key=CaptureWindowsKeyShortcuts | error={exception.Message}");
         }
     }
 
