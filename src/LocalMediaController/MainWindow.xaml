@@ -102,7 +102,8 @@
                                           IsReadOnly="False"
                                           RowHeaderWidth="0"
                                           Height="250"
-                                          CellEditEnding="ShortcutMappingsDataGrid_CellEditEnding">
+                                          CellEditEnding="ShortcutMappingsDataGrid_CellEditEnding"
+                                          RowEditEnding="ShortcutMappingsDataGrid_RowEditEnding">
                                     <DataGrid.Columns>
                                         <DataGridTextColumn Header="Shortcut" Binding="{Binding ShortcutText, UpdateSourceTrigger=PropertyChanged}" Width="220"/>
                                         <DataGridTextColumn Header="Command" Binding="{Binding CommandText, UpdateSourceTrigger=PropertyChanged}" Width="*"/>
@@ -248,6 +249,7 @@
                             <TextBlock x:Name="ShortcutCaptureSuppressedKeysStatusText" Foreground="#555" FontFamily="Consolas"/>
                             <TextBlock x:Name="ShortcutCaptureLastShortcutStatusText" Foreground="#555" FontFamily="Consolas"/>
                             <TextBlock x:Name="ShortcutCaptureRecognitionCountStatusText" Foreground="#555" FontFamily="Consolas"/>
+                            <TextBlock x:Name="ShortcutCommandMappingsStatusText" Foreground="#555" FontFamily="Consolas"/>
                             <TextBlock x:Name="ForegroundWindowStatusText" Foreground="#555" FontFamily="Consolas"/>
                             <TextBlock x:Name="FullScreenClassificationStatusText" Foreground="#555" FontFamily="Consolas"/>
                             <TextBlock x:Name="InterceptionEligibilityStatusText" Foreground="#555" FontFamily="Consolas"/>

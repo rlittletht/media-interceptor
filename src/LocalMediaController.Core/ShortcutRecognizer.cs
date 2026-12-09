@@ -21,6 +21,9 @@ public static class ShortcutRecognizer
         {
             switch (token)
             {
+                case "LWin":
+                case "RWin":
+                    break;
                 case "LCtrl":
                     leftCtrl = true;
                     break;

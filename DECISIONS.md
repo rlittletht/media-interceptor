@@ -85,5 +85,9 @@
 | Execute mapped commands through background queue + injectable launcher | Prevents blocking hook callbacks and enables deterministic unit testing for launch success/failure paths | Implemented |
 | Persist shortcut mapping rows as serialized original strings in user settings | Preserves user-entered format while allowing startup revalidation and non-destructive recovery from invalid rows | Implemented |
 | Add dedicated `ShortcutCommand` diagnostics source and filter option | Separates command-mapping evidence from low-level hook capture diagnostics for easier investigation | Implemented |
+| Trigger shortcut configuration validation/publication only after DataGrid commit completion (deferred, deduped) | `CellEditEnding`/`RowEditEnding` can precede final bound value commit; deferred single-shot scheduling avoids stale reads and reentrancy loops | Implemented |
+| Preserve last valid runtime shortcut snapshot when current grid edit is invalid | Prevents accidental runtime command disablement from temporary/incomplete edits while still surfacing validation errors in UI | Implemented |
+| Treat `LWin`/`RWin` as ignorable in runtime modifier-state parsing for command matching | Windows modifier is implicit in mapping syntax; recognized shortcut modifier state includes Win tokens that must not block parsing/matching | Implemented |
+| Persist shortcut mappings on window close after committing pending grid edits | Ensures save/load round-trip captures final user-edited values even when edit session is still active at close time | Implemented |
 
 Add dated entries for implementation choices, alternatives and evidence. Do not mark hypotheses verified without test results.

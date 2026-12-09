@@ -60,6 +60,13 @@ Current phase: **Phase 5 shortcut command mappings + Phase 4 lifecycle reliabili
   - hook registration was not explicitly started at app startup when automatic management checkbox defaulted enabled,
   - diagnostics did not expose per-hook registration state/handles and raw callback totals early enough for baseline triage.
 - Manual reinstall path still uses same native hook replacement (`Disable` -> `Enable`) and continues to recover shortcut capture.
+- Shortcut mapping persistence + execution defects shared a configuration propagation root cause:
+  - shortcut mappings were not persisted on app close because shortcut mapping save was not called in `Window_Closing`,
+  - recognized shortcut dispatch rejected modifier parsing when `ModifierState` included `LWin`/`RWin`, so matching was skipped before runtime lookup.
+- DataGrid edit commit timing required commit-safe deferred publication:
+  - edit-ending events can occur before values are fully committed,
+  - commit scheduling now defers validation/publication to background dispatcher after commit,
+  - invalid edits preserve the last valid runtime snapshot rather than clearing active mappings.
 
 ## Implemented but awaiting manual validation
 - Verbose window-event diagnostics toggle and pre-filter callback logging with accepted/ignored reasons.
@@ -100,9 +107,8 @@ Current phase: **Phase 5 shortcut command mappings + Phase 4 lifecycle reliabili
 - Are remaining misses predominantly notification-loss, notification-ordering, or still-uncovered state-settling timing edge cases?
 
 ## Latest automated results
-- `dotnet build src\LocalMediaController.Core\LocalMediaController.Core.csproj -c Debug` — **passed**.
 - `dotnet build LocalMediaController.slnx -c Debug` — **passed**.
-- `run_tests` (`Project=LocalMediaController.Tests`) — **passed** (189 total, 189 passed, 0 failed).
+- `run_tests` (`Project=LocalMediaController.Tests`) — **passed** (203 total, 203 passed, 0 failed).
 
 Automated success does **not** imply manual RDP behavior is fully validated.
 
@@ -117,8 +123,9 @@ Automated success does **not** imply manual RDP behavior is fully validated.
 3. If native notifications are absent or filtered, confirm periodic evaluation detects transition and drives same lifecycle path.
 4. Compare successful manual reinstall run versus automatic run using request/generation/correlation fields.
 5. Add shortcut mappings in `Shortcuts` tab and verify recognized shortcuts queue and launch intended local commands.
-6. Confirm validation behavior for unsupported syntax/conflicts and verify invalid mappings do not execute.
-7. Update DECISIONS/HISTORY with validated environment-specific event behavior.
+6. Confirm persistence round-trip in real app session by checking diagnostics `ShortcutCommand` load/save path and mapping counts.
+7. Confirm validation behavior for unsupported syntax/conflicts and verify invalid edits preserve last valid runtime snapshot.
+8. Update DECISIONS/HISTORY with validated environment-specific event behavior.
 
 ## Remaining development phases
 - **Phase 6**: tray/startup packaging and lifecycle hardening (not started).
