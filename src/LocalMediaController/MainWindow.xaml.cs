@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Collections.ObjectModel;
 using System.Configuration;
 using System.Diagnostics;
 using System.IO;
@@ -14,6 +15,12 @@ namespace LocalMediaController;
 
 public partial class MainWindow : Window
 {
+    private sealed class ShortcutMappingRow
+    {
+        public string ShortcutText { get; set; } = string.Empty;
+        public string CommandText { get; set; } = string.Empty;
+    }
+
     private sealed record AppWindowCandidate(
         IntPtr Handle,
         string Title,
@@ -45,14 +52,22 @@ public partial class MainWindow : Window
     private readonly IPandoraHotKeyPlaybackBackend _pandoraPlaybackBackend;
     private readonly ILocalMediaActionDispatcher _localActionDispatcher;
     private readonly MediaActionDispatchWorker _dispatchWorker;
+    private readonly ShortcutCommandDispatcher _shortcutCommandDispatcher;
     private readonly LocalMediaOverlayPresenter _overlayPresenter;
     private readonly HookLifecyclePolicyState _hookLifecyclePolicyState = new();
     private readonly RdpWindowStateMonitor _rdpWindowStateMonitor = new();
+    private readonly PeriodicEligibilityEvaluationController _periodicEligibilityController;
     private DispatcherTimer? _keyboardHookReinstallTimer;
     private DispatcherTimer? _automaticHookReinstallTimer;
     private DispatcherTimer? _periodicEligibilityTimer;
+    private DispatcherTimer? _nativeEligibilityReevaluationTimer;
     private RawInputInterop.WinEventProc? _foregroundEventCallback;
-    private IntPtr _foregroundEventHook;
+    private IntPtr _foregroundWinEventHook;
+    private IntPtr _locationWinEventHook;
+    private int _winEventRegistrationManagedThreadId;
+    private uint _winEventRegistrationNativeThreadId;
+    private long _winEventCallbackTotalCount;
+    private long _lastWinEventCallbackUtcTicks;
     private ForegroundSnapshot? _pendingAutomaticReinstallTarget;
     private bool _initializingUi;
     private bool _localActionsEnabledSnapshot;
@@ -68,16 +83,23 @@ public partial class MainWindow : Window
     private int _manualReinstallRequestId;
     private long _foregroundNotificationCount;
     private long _locationNotificationCount;
+    private long _nativeNotificationRejectedCount;
+    private long _nativeEligibilityEvaluationCount;
     private long _periodicEligibilityEvaluationCount;
+    private long _nativeEligibilityTransitionCount;
+    private long _periodicEligibilityTransitionCount;
     private long _eligibilityTransitionCount;
     private DateTimeOffset _lastEligibilityEvaluationAt;
     private DateTimeOffset _lastEligibilityTransitionAt;
     private string _lastEligibilityTransitionSource = "(none)";
     private bool _verboseWindowEventDiagnosticsEnabled;
+    private bool _winEventValidationMonitorOnlyEnabled;
+    private bool _logPeriodicEligibilityEvaluationsEnabled;
     private readonly object _rdpSnapshotGate = new();
     private RdpInterceptionSnapshot _lastRdpSnapshot = RdpInterceptionSnapshot.Empty;
     private string? _lastEligibilityLogKey;
     private bool _pauseDiagnosticDisplay;
+    private string? _pendingNativeEligibilityReevaluationSource;
     private int _diagnosticEventSequence;
     private int _lastRenderedDiagnosticSequence;
     private int _firstCallbackLoggedGeneration;
@@ -86,6 +108,21 @@ public partial class MainWindow : Window
     private SyntheticMediaEventHandlingMode _syntheticHandlingMode = SyntheticMediaEventHandlingMode.ApplyNormalSuppressionPolicy;
     private readonly SyntheticMediaMarker _syntheticMediaMarker = SyntheticMediaDiagnostics.CreateMarker(Environment.ProcessId);
     private WindowsShortcutCaptureSnapshot _shortcutCaptureSnapshot = new(ShortcutCaptureState.Idle, "(none)", "(none)", 0, null);
+    private readonly object _shortcutMappingGate = new();
+    private ShortcutMappingSnapshot _shortcutMappings = ShortcutMappingSnapshot.Empty;
+    private int _shortcutMappingSnapshotGeneration;
+    private ShortcutMappingSnapshot _lastValidShortcutMappings = ShortcutMappingSnapshot.Empty;
+    private readonly ObservableCollection<ShortcutMappingRow> _shortcutMappingRows = [];
+    private bool _shortcutPublicationScheduled;
+    private long _shortcutDispatchRecognitionPublishedCount;
+    private long _shortcutDispatchLookupCount;
+    private long _shortcutDispatchMatchedCount;
+    private long _shortcutDispatchQueuedCount;
+    private long _shortcutLaunchAttemptedCount;
+    private long _shortcutLaunchSucceededCount;
+    private long _shortcutLaunchFailedCount;
+    private string _lastMatchedShortcutMapping = "(none)";
+    private string _lastCommandDispatchResult = "(none)";
     private static readonly HashSet<string> ExcludedWindowProcesses = new(StringComparer.OrdinalIgnoreCase)
     {
         "msrdc",
@@ -127,6 +164,59 @@ public partial class MainWindow : Window
             : "Verbose window event diagnostics disabled");
     }
 
+    private void PeriodicEligibilityEvaluationChanged(object sender, RoutedEventArgs e)
+    {
+        if (_initializingUi)
+        {
+            return;
+        }
+
+        var enabled = EnablePeriodicEligibilityEvaluationCheckBox.IsChecked == true;
+        _periodicEligibilityController.SetEnabled(enabled);
+
+        PersistPeriodicEligibilitySetting();
+        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | HookLifecycle | stage=PeriodicEligibilityEvaluationChanged | enabled={enabled}");
+        SetStatus(enabled
+            ? "Periodic eligibility evaluation enabled"
+            : "Periodic eligibility evaluation disabled");
+    }
+
+    private void PeriodicEligibilityLoggingChanged(object sender, RoutedEventArgs e)
+    {
+        if (_initializingUi)
+        {
+            return;
+        }
+
+        _logPeriodicEligibilityEvaluationsEnabled = LogPeriodicEligibilityEvaluationsCheckBox.IsChecked == true;
+        PersistPeriodicEligibilityLoggingSetting();
+        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | HookLifecycle | stage=PeriodicEligibilityLoggingChanged | enabled={_logPeriodicEligibilityEvaluationsEnabled}");
+        SetStatus(_logPeriodicEligibilityEvaluationsEnabled
+            ? "Periodic eligibility evaluation logging enabled"
+            : "Periodic eligibility evaluation logging disabled");
+    }
+
+    private void WinEventValidationMonitorOnlyChanged(object sender, RoutedEventArgs e)
+    {
+        if (_initializingUi)
+        {
+            return;
+        }
+
+        _winEventValidationMonitorOnlyEnabled = WinEventValidationMonitorOnlyCheckBox.IsChecked == true;
+        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | HookLifecycle | stage=WinEventValidationMonitorOnlyChanged | enabled={_winEventValidationMonitorOnlyEnabled}");
+
+        if (EnableAutomaticHookManagementCheckBox.IsChecked == true)
+        {
+            StopAutomaticHookManagement("WinEventValidationMonitorToggle");
+            StartAutomaticHookManagement();
+        }
+
+        SetStatus(_winEventValidationMonitorOnlyEnabled
+            ? "WinEvent monitor-only diagnostic mode enabled"
+            : "WinEvent monitor-only diagnostic mode disabled");
+    }
+
     private void SetLastRdpSnapshot(RdpInterceptionSnapshot snapshot)
     {
         lock (_rdpSnapshotGate)
@@ -139,7 +229,9 @@ public partial class MainWindow : Window
     {
         _initializingUi = true;
         InitializeComponent();
+        ShortcutMappingsDataGrid.ItemsSource = _shortcutMappingRows;
         LoadUserSettings();
+        _periodicEligibilityController = new PeriodicEligibilityEvaluationController(StartPeriodicEligibilityEvaluation, StopPeriodicEligibilityEvaluation);
         _keyboardHookDiagnostics = new KeyboardHookDiagnostics(SetStatus, AddKeyboardHookDiagnostic, AddKeyboardHookLifecycleLog);
         _keyboardHookDiagnostics.ShortcutCaptureSnapshotChanged += HandleShortcutCaptureSnapshotChanged;
         _directHidDiagnostics = new DirectHidDiagnostics(SetStatus, AddDirectHidDiagnostic);
@@ -164,6 +256,7 @@ public partial class MainWindow : Window
             SetStatus,
             QueueDispatchDiagnostic,
             HandleDispatchExecutionCompleted);
+        _shortcutCommandDispatcher = new ShortcutCommandDispatcher(new DefaultShortcutProcessLauncher(), QueueDispatchDiagnostic, HandleShortcutCommandDispatchEvent);
         ApplyKeyboardHookOptions();
         UpdateDispatchConfigurationSnapshot();
         _batchTimer = new DispatcherTimer
@@ -172,15 +265,25 @@ public partial class MainWindow : Window
         };
         _batchTimer.Tick += BatchTimer_Tick;
         _batchTimer.Start();
-        StartPeriodicEligibilityEvaluation();
+        _periodicEligibilityController.Initialize(EnablePeriodicEligibilityEvaluationCheckBox.IsChecked == true);
+
         RefreshRdpInterceptionSnapshot("Startup");
         RefreshDirectHidDevices();
         _ = RefreshVolumeStateAsync();
         _localMediaSessionDiagnostics.SessionsChanged += LocalMediaSessionDiagnostics_SessionsChanged;
         _ = RefreshLocalMediaSessionsAsync("Startup");
         RefreshApplicationWindows();
+        _winEventValidationMonitorOnlyEnabled = WinEventValidationMonitorOnlyCheckBox.IsChecked == true;
         UpdateHotKeyPreview();
         UpdateShortcutCaptureStatusUi();
+        RevalidateShortcutMappingsAndApply("Startup");
+
+        if (EnableAutomaticHookManagementCheckBox.IsChecked == true)
+        {
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | HookLifecycle | stage=AutomaticManagementStartupEnabled");
+            StartAutomaticHookManagement();
+        }
+
         _initializingUi = false;
     }
 
@@ -671,7 +774,264 @@ public partial class MainWindow : Window
         if (diagnostic.RecognizedShortcut is not null)
         {
             QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCapture | stage=Recognized | shortcut={diagnostic.RecognizedShortcut} | count={diagnostic.ShortcutRecognitionCount}");
+            TryDispatchShortcutCommand(diagnostic);
         }
+    }
+
+    private void TryDispatchShortcutCommand(KeyboardHookDiagnostics.HookDiagnosticEvent diagnostic)
+    {
+        var recognizedShortcut = diagnostic.RecognizedShortcut;
+        if (recognizedShortcut is null)
+        {
+            return;
+        }
+
+        var correlationId = $"SC-{DateTimeOffset.UtcNow:yyyyMMddHHmmssfff}-{Interlocked.Increment(ref _shortcutDispatchRecognitionPublishedCount)}";
+        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=ShortcutRecognized | correlationId={correlationId} | shortcut={recognizedShortcut}");
+
+        ShortcutMappingSnapshot snapshot;
+        int snapshotGeneration;
+        lock (_shortcutMappingGate)
+        {
+            snapshot = _shortcutMappings;
+            snapshotGeneration = _shortcutMappingSnapshotGeneration;
+        }
+
+        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=RecognitionPublished | correlationId={correlationId} | snapshotGeneration={snapshotGeneration} | mappingCount={snapshot.Mappings.Length}");
+
+        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=Recognized | correlationId={correlationId} | shortcut={recognizedShortcut} | modifiers={diagnostic.ModifierState} | snapshotGeneration={snapshotGeneration} | mappingCount={snapshot.Mappings.Length}");
+
+        if (!ShortcutRecognizer.TryGetPrimaryVirtualKey(recognizedShortcut, out var primaryVirtualKey))
+        {
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=Skipped | correlationId={correlationId} | reason=PrimaryKeyParseFailed | shortcut={recognizedShortcut} | snapshotGeneration={snapshotGeneration} | mappingCount={snapshot.Mappings.Length}");
+            return;
+        }
+
+        if (!ShortcutRecognizer.TryCreatePhysicalState(diagnostic.ModifierState, out var modifierState))
+        {
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=Skipped | correlationId={correlationId} | reason=ModifierStateParseFailed | shortcut={recognizedShortcut} | modifiers={diagnostic.ModifierState} | primaryVk=0x{primaryVirtualKey:X2} | snapshotGeneration={snapshotGeneration} | mappingCount={snapshot.Mappings.Length}");
+            return;
+        }
+
+        Interlocked.Increment(ref _shortcutDispatchLookupCount);
+        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=MappingLookupStarted | correlationId={correlationId} | shortcut={recognizedShortcut} | primaryVk=0x{primaryVirtualKey:X2} | physicalModifiers={diagnostic.ModifierState} | normalizedModifiers={FormatPhysicalModifiers(modifierState)} | snapshotGeneration={snapshotGeneration} | mappingCount={snapshot.Mappings.Length}");
+
+        var mapping = snapshot.FindMatch(primaryVirtualKey, modifierState);
+        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=Lookup | correlationId={correlationId} | shortcut={recognizedShortcut} | primaryVk=0x{primaryVirtualKey:X2} | normalizedModifiers={FormatPhysicalModifiers(modifierState)} | snapshotGeneration={snapshotGeneration} | mappingCount={snapshot.Mappings.Length}");
+
+        if (mapping is null)
+        {
+            var reason = snapshot.Mappings.Length == 0 ? "NoActiveMappings" : "NoMatchingMapping";
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=MappingLookupUnmatched | correlationId={correlationId} | reason={reason} | shortcut={recognizedShortcut} | primaryVk=0x{primaryVirtualKey:X2} | normalizedModifiers={FormatPhysicalModifiers(modifierState)} | snapshotGeneration={snapshotGeneration} | mappingCount={snapshot.Mappings.Length}");
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=NoMatch | correlationId={correlationId} | reason={reason} | shortcut={recognizedShortcut} | primaryVk=0x{primaryVirtualKey:X2} | normalizedModifiers={FormatPhysicalModifiers(modifierState)} | snapshotGeneration={snapshotGeneration} | mappingCount={snapshot.Mappings.Length}");
+            return;
+        }
+
+        Interlocked.Increment(ref _shortcutDispatchMatchedCount);
+        _lastMatchedShortcutMapping = $"{mapping.ShortcutText} -> {mapping.CommandText}";
+        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=MappingLookupMatched | correlationId={correlationId} | configuredShortcut={mapping.ShortcutText} | row={mapping.RowIndex + 1}");
+        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=Matched | correlationId={correlationId} | shortcut={recognizedShortcut} | row={mapping.RowIndex + 1} | primaryVk=0x{primaryVirtualKey:X2} | normalizedModifiers={FormatPhysicalModifiers(modifierState)} | snapshotGeneration={snapshotGeneration} | mappingCount={snapshot.Mappings.Length} | command={mapping.CommandText}");
+        if (!_shortcutCommandDispatcher.TryQueue(recognizedShortcut, mapping.CommandText, correlationId))
+        {
+            _lastCommandDispatchResult = "QueueFailed";
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=QueueFailed | correlationId={correlationId} | shortcut={recognizedShortcut} | row={mapping.RowIndex + 1}");
+            return;
+        }
+
+        Interlocked.Increment(ref _shortcutDispatchQueuedCount);
+        _lastCommandDispatchResult = "Queued";
+        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=CommandQueued | correlationId={correlationId} | shortcut={recognizedShortcut} | command={mapping.CommandText}");
+    }
+
+    private void HandleShortcutCommandDispatchEvent(ShortcutCommandDispatchEvent dispatchEvent)
+    {
+        switch (dispatchEvent.Stage)
+        {
+            case ShortcutCommandDispatchStage.DispatcherReceived:
+                QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=DispatcherReceived | correlationId={dispatchEvent.CorrelationId} | shortcut={dispatchEvent.Shortcut}");
+                break;
+            case ShortcutCommandDispatchStage.CommandDequeued:
+                QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=CommandDequeued | correlationId={dispatchEvent.CorrelationId} | shortcut={dispatchEvent.Shortcut}");
+                break;
+            case ShortcutCommandDispatchStage.ProcessLaunchAttempted:
+                Interlocked.Increment(ref _shortcutLaunchAttemptedCount);
+                _lastCommandDispatchResult = "LaunchAttempted";
+                QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=ProcessLaunchAttempted | correlationId={dispatchEvent.CorrelationId} | shortcut={dispatchEvent.Shortcut} | command={dispatchEvent.Command}");
+                break;
+            case ShortcutCommandDispatchStage.ProcessLaunchSucceeded:
+                Interlocked.Increment(ref _shortcutLaunchSucceededCount);
+                _lastCommandDispatchResult = $"LaunchSucceeded pid={dispatchEvent.ProcessId?.ToString() ?? "(null)"}";
+                QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=ProcessLaunchSucceeded | correlationId={dispatchEvent.CorrelationId} | shortcut={dispatchEvent.Shortcut} | processId={dispatchEvent.ProcessId?.ToString() ?? "(null)"}");
+                break;
+            case ShortcutCommandDispatchStage.ProcessLaunchFailed:
+                Interlocked.Increment(ref _shortcutLaunchFailedCount);
+                _lastCommandDispatchResult = $"LaunchFailed error={dispatchEvent.Error ?? "UnknownError"}";
+                QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=ProcessLaunchFailed | correlationId={dispatchEvent.CorrelationId} | shortcut={dispatchEvent.Shortcut} | error={dispatchEvent.Error ?? "UnknownError"}");
+                break;
+        }
+    }
+
+    private static string FormatPhysicalModifiers(PhysicalModifierState modifiers)
+    {
+        var parts = new List<string>(6);
+        if (modifiers.LeftCtrl) parts.Add("LCtrl");
+        if (modifiers.RightCtrl) parts.Add("RCtrl");
+        if (modifiers.LeftAlt) parts.Add("LAlt");
+        if (modifiers.RightAlt) parts.Add("RAlt");
+        if (modifiers.LeftShift) parts.Add("LShift");
+        if (modifiers.RightShift) parts.Add("RShift");
+        return parts.Count == 0 ? "(none)" : string.Join('+', parts);
+    }
+
+    private void ShortcutMappingsDataGrid_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
+    {
+        UpdateShortcutMappingSelectionState();
+    }
+
+    private void UpdateShortcutMappingSelectionState()
+    {
+        if (TestSelectedShortcutButton is null || ShortcutMappingsDataGrid is null)
+        {
+            return;
+        }
+
+        TestSelectedShortcutButton.IsEnabled = ShortcutMappingsDataGrid.SelectedItem is ShortcutMappingRow row &&
+                                              !string.IsNullOrWhiteSpace(row.ShortcutText) &&
+                                              !string.IsNullOrWhiteSpace(row.CommandText);
+    }
+
+    private void TestSelectedShortcut_Click(object sender, RoutedEventArgs e)
+    {
+        CommitShortcutMappingEditsForPersistence();
+        RevalidateShortcutMappingsAndApply("ManualTestDispatch");
+
+        if (ShortcutMappingsDataGrid.SelectedItem is not ShortcutMappingRow row)
+        {
+            SetStatus("Select a shortcut mapping before running test dispatch.");
+            return;
+        }
+
+        var drafts = _shortcutMappingRows.Select((mappingRow, index) => new ShortcutMappingDraft(index, mappingRow.ShortcutText, mappingRow.CommandText)).ToArray();
+        var validation = ShortcutMappingValidator.Validate(drafts);
+        if (!validation.IsValid)
+        {
+            SetStatus("Cannot test shortcut dispatch while mappings are invalid.");
+            return;
+        }
+
+        var selected = validation.ValidMappings.FirstOrDefault(mapping =>
+            string.Equals(mapping.ShortcutText, row.ShortcutText, StringComparison.Ordinal) &&
+            string.Equals(mapping.CommandText, row.CommandText, StringComparison.Ordinal));
+
+        if (selected is null)
+        {
+            SetStatus("Selected mapping is not currently valid for test dispatch.");
+            return;
+        }
+
+        var correlationId = $"SCM-{DateTimeOffset.UtcNow:yyyyMMddHHmmssfff}-{Interlocked.Increment(ref _shortcutDispatchRecognitionPublishedCount)}";
+        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=ManualDispatchRequested | correlationId={correlationId} | shortcut={selected.ShortcutText} | command={selected.CommandText}");
+
+        if (!_shortcutCommandDispatcher.TryQueue($"Win+{selected.ShortcutText}", selected.CommandText, correlationId))
+        {
+            _lastCommandDispatchResult = "ManualQueueFailed";
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=QueueFailed | correlationId={correlationId} | shortcut={selected.ShortcutText} | source=ManualTest");
+            SetStatus("Manual shortcut dispatch queue failed.");
+            return;
+        }
+
+        Interlocked.Increment(ref _shortcutDispatchQueuedCount);
+        _lastCommandDispatchResult = "ManualQueued";
+        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=CommandQueued | correlationId={correlationId} | shortcut={selected.ShortcutText} | source=ManualTest");
+        SetStatus($"Manual shortcut dispatch queued for '{selected.ShortcutText}'.");
+    }
+
+    private void SetShortcutMappings(ShortcutMappingSnapshot snapshot, string source)
+    {
+        lock (_shortcutMappingGate)
+        {
+            _shortcutMappings = snapshot;
+            _shortcutMappingSnapshotGeneration++;
+        }
+
+        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=RuntimeSnapshotPublished | source={source} | generation={_shortcutMappingSnapshotGeneration} | count={snapshot.Mappings.Length}");
+        UpdateShortcutCaptureStatusUi();
+    }
+
+    private void AddShortcutMapping_Click(object sender, RoutedEventArgs e)
+    {
+        _shortcutMappingRows.Add(new ShortcutMappingRow());
+        ShortcutMappingsDataGrid.SelectedIndex = _shortcutMappingRows.Count - 1;
+        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=ConfigRowAdded | count={_shortcutMappingRows.Count}");
+        ScheduleShortcutMappingsCommit("RowAdded");
+    }
+
+    private void RemoveShortcutMapping_Click(object sender, RoutedEventArgs e)
+    {
+        if (ShortcutMappingsDataGrid.SelectedItem is ShortcutMappingRow row)
+        {
+            _shortcutMappingRows.Remove(row);
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=ConfigRowRemoved | count={_shortcutMappingRows.Count}");
+            ScheduleShortcutMappingsCommit("RowRemoved");
+        }
+    }
+
+    private void ShortcutMappingsDataGrid_CellEditEnding(object? sender, System.Windows.Controls.DataGridCellEditEndingEventArgs e)
+    {
+        if (e.EditAction == System.Windows.Controls.DataGridEditAction.Commit)
+        {
+            ScheduleShortcutMappingsCommit("CellEditCommitted");
+        }
+    }
+
+    private void ShortcutMappingsDataGrid_RowEditEnding(object? sender, System.Windows.Controls.DataGridRowEditEndingEventArgs e)
+    {
+        if (e.EditAction == System.Windows.Controls.DataGridEditAction.Commit)
+        {
+            ScheduleShortcutMappingsCommit("RowEditCommitted");
+        }
+    }
+
+    private void ScheduleShortcutMappingsCommit(string source)
+    {
+        if (_shortcutPublicationScheduled)
+        {
+            return;
+        }
+
+        _shortcutPublicationScheduled = true;
+        Dispatcher.BeginInvoke(() =>
+        {
+            _shortcutPublicationScheduled = false;
+            RevalidateShortcutMappingsAndApply(source);
+        }, DispatcherPriority.Background);
+    }
+
+    private void RevalidateShortcutMappingsAndApply(string source)
+    {
+        var drafts = _shortcutMappingRows
+            .Select((row, index) => new ShortcutMappingDraft(index, row.ShortcutText, row.CommandText))
+            .ToArray();
+
+        var validation = ShortcutMappingValidator.Validate(drafts);
+        if (validation.IsValid)
+        {
+            var snapshot = new ShortcutMappingSnapshot(validation.ValidMappings);
+            _lastValidShortcutMappings = snapshot;
+            SetShortcutMappings(snapshot, source);
+            ShortcutMappingsValidationStatusText.Text = $"Mappings valid: {validation.ValidMappings.Length}";
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=ValidationSucceeded | source={source} | count={validation.ValidMappings.Length}");
+            UpdateShortcutMappingSelectionState();
+            return;
+        }
+
+        SetShortcutMappings(_lastValidShortcutMappings, $"{source}:InvalidPreserveLastValid");
+        var errors = validation.Errors
+            .OrderBy(error => error.RowIndex)
+            .Select(error => $"Row {error.RowIndex + 1}: {error.Message}");
+        ShortcutMappingsValidationStatusText.Text = string.Join(Environment.NewLine, errors);
+        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=ValidationFailed | source={source} | errors={validation.Errors.Length}");
+        UpdateShortcutMappingSelectionState();
     }
 
     private bool IsShortcutCaptureEligible()
@@ -707,6 +1067,9 @@ public partial class MainWindow : Window
         ShortcutCaptureSuppressedKeysStatusText.Text = $"Suppressed keys: {snapshot.SuppressedKeys}";
         ShortcutCaptureLastShortcutStatusText.Text = $"Last shortcut: {snapshot.LastRecognizedShortcut ?? "(none)"}";
         ShortcutCaptureRecognitionCountStatusText.Text = $"Shortcut recognitions: {snapshot.RecognitionCount}";
+        ShortcutCommandMappingsStatusText.Text = $"Shortcut command runtime mappings: {_shortcutMappings.Mappings.Length} (generation {_shortcutMappingSnapshotGeneration})";
+        ShortcutCommandCountersStatusText.Text =
+            $"Shortcut command counters: recognizedPublished={Interlocked.Read(ref _shortcutDispatchRecognitionPublishedCount)} lookup={Interlocked.Read(ref _shortcutDispatchLookupCount)} matched={Interlocked.Read(ref _shortcutDispatchMatchedCount)} queued={Interlocked.Read(ref _shortcutDispatchQueuedCount)} launchAttempted={Interlocked.Read(ref _shortcutLaunchAttemptedCount)} launchSucceeded={Interlocked.Read(ref _shortcutLaunchSucceededCount)} launchFailed={Interlocked.Read(ref _shortcutLaunchFailedCount)} | lastMatched={_lastMatchedShortcutMapping} | lastResult={_lastCommandDispatchResult}";
     }
 
     private void AddDirectHidDiagnostic(DirectHidDiagnostics.DirectHidDiagnosticEvent diagnostic)
@@ -909,18 +1272,38 @@ public partial class MainWindow : Window
     private void PeriodicEligibilityTimer_Tick(object? sender, EventArgs e)
     {
         Interlocked.Increment(ref _periodicEligibilityEvaluationCount);
+        if (_logPeriodicEligibilityEvaluationsEnabled)
+        {
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | HookLifecycle | stage=PeriodicEligibilityEvaluationTick");
+        }
+
         RefreshRdpInterceptionSnapshot("PeriodicEvaluation");
     }
 
     private void UpdateEligibilityStatusUi()
     {
         var snapshot = GetLastRdpSnapshot();
+        var lastCallbackTicks = Interlocked.Read(ref _lastWinEventCallbackUtcTicks);
+        var lastCallbackAt = lastCallbackTicks == 0 ? "(none)" : new DateTimeOffset(lastCallbackTicks, TimeSpan.Zero).ToString("O");
+        var autoManagementEnabled = EnableAutomaticHookManagementCheckBox.IsChecked == true;
         ForegroundWindowStatusText.Text = $"Foreground: {snapshot.ForegroundProcessName}({snapshot.ForegroundProcessId}) hwnd=0x{snapshot.ForegroundWindowHandle:X} root=0x{snapshot.RootWindowHandle:X}";
         FullScreenClassificationStatusText.Text = $"Full-screen: {(snapshot.IsFullScreen ? "Yes" : "No")} ({snapshot.FullScreenReason})";
         InterceptionEligibilityStatusText.Text = $"Interception eligible: {(snapshot.Eligible ? "Yes" : "No")} ({snapshot.EligibilityReason})";
         EligibilityEvaluationTimingStatusText.Text = $"Last eval: {(_lastEligibilityEvaluationAt == default ? "(none)" : _lastEligibilityEvaluationAt.ToString("O"))} | Last transition: {(_lastEligibilityTransitionAt == default ? "(none)" : _lastEligibilityTransitionAt.ToString("O"))}";
-        EligibilityTransitionStatusText.Text = $"Last transition source: {_lastEligibilityTransitionSource} | transitions={Interlocked.Read(ref _eligibilityTransitionCount)}";
-        WindowEventCountersStatusText.Text = $"Foreground events={Interlocked.Read(ref _foregroundNotificationCount)} | Location events={Interlocked.Read(ref _locationNotificationCount)} | Periodic evals={Interlocked.Read(ref _periodicEligibilityEvaluationCount)}";
+        EligibilityTransitionStatusText.Text =
+            $"Last transition source: {_lastEligibilityTransitionSource} | transitions={Interlocked.Read(ref _eligibilityTransitionCount)} | " +
+            $"WinEvent autoMgmt={autoManagementEnabled}";
+        WinEventRegistrationStatusText.Text =
+            $"WinEvent registration: active={_foregroundEventCallback is not null} | fgHook=0x{_foregroundWinEventHook.ToInt64():X} | locHook=0x{_locationWinEventHook.ToInt64():X} | regNativeTid={_winEventRegistrationNativeThreadId} | regManagedTid={_winEventRegistrationManagedThreadId} | dispatcherThread={Dispatcher.CheckAccess()}";
+        WindowEventCountersStatusText.Text =
+            $"WinEvent callbacks={Interlocked.Read(ref _winEventCallbackTotalCount)} | Last callback={lastCallbackAt} | " +
+            $"Foreground events={Interlocked.Read(ref _foregroundNotificationCount)} | " +
+            $"Location events={Interlocked.Read(ref _locationNotificationCount)} | " +
+            $"Rejected events={Interlocked.Read(ref _nativeNotificationRejectedCount)} | " +
+            $"Native evals={Interlocked.Read(ref _nativeEligibilityEvaluationCount)} | " +
+            $"Native transitions={Interlocked.Read(ref _nativeEligibilityTransitionCount)} | " +
+            $"Periodic evals={Interlocked.Read(ref _periodicEligibilityEvaluationCount)} | " +
+            $"Periodic transitions={Interlocked.Read(ref _periodicEligibilityTransitionCount)}";
     }
 
     private void DirectHidRefresh_Click(object sender, RoutedEventArgs e)
@@ -1146,51 +1529,109 @@ public partial class MainWindow : Window
 
     private void StartAutomaticHookManagement()
     {
-        if (_foregroundEventHook != IntPtr.Zero)
+        if (!Dispatcher.CheckAccess())
         {
+            Dispatcher.Invoke(StartAutomaticHookManagement);
+            return;
+        }
+
+        if (_foregroundWinEventHook != IntPtr.Zero || _locationWinEventHook != IntPtr.Zero)
+        {
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | HookLifecycle | stage=WinEventRegistrationSkipped | reason=AlreadyRegistered | foregroundHook=0x{_foregroundWinEventHook.ToInt64():X} | locationHook=0x{_locationWinEventHook.ToInt64():X}");
             return;
         }
 
         _foregroundEventCallback = ForegroundWinEventCallback;
-        _foregroundEventHook = RawInputInterop.SetWinEventHook(
+        _winEventRegistrationManagedThreadId = Environment.CurrentManagedThreadId;
+        _winEventRegistrationNativeThreadId = RawInputInterop.GetCurrentThreadId();
+        var isDispatcherThread = Dispatcher.CheckAccess();
+
+        QueueDispatchDiagnostic(
+            $"{DateTimeOffset.Now:O} | HookLifecycle | stage=WinEventRegisterAttempt | eventMin=0x{RawInputInterop.EVENT_SYSTEM_FOREGROUND:X4} | eventMax=0x{RawInputInterop.EVENT_SYSTEM_FOREGROUND:X4} | flags=0x{RawInputInterop.WINEVENT_OUTOFCONTEXT:X8} | processFilter=0 | threadFilter=0 | nativeThread={_winEventRegistrationNativeThreadId} | managedThread={_winEventRegistrationManagedThreadId} | dispatcherThread={isDispatcherThread}");
+
+        _foregroundWinEventHook = RawInputInterop.SetWinEventHook(
             RawInputInterop.EVENT_SYSTEM_FOREGROUND,
+            RawInputInterop.EVENT_SYSTEM_FOREGROUND,
+            IntPtr.Zero,
+            _foregroundEventCallback,
+            0,
+            0,
+            RawInputInterop.WINEVENT_OUTOFCONTEXT);
+
+        var foregroundError = _foregroundWinEventHook == IntPtr.Zero ? Marshal.GetLastPInvokeError() : 0;
+        QueueDispatchDiagnostic(
+            $"{DateTimeOffset.Now:O} | HookLifecycle | stage=WinEventRegisterResult | eventMin=0x{RawInputInterop.EVENT_SYSTEM_FOREGROUND:X4} | eventMax=0x{RawInputInterop.EVENT_SYSTEM_FOREGROUND:X4} | flags=0x{RawInputInterop.WINEVENT_OUTOFCONTEXT:X8} | handle=0x{_foregroundWinEventHook.ToInt64():X} | success={(_foregroundWinEventHook != IntPtr.Zero)} | win32=0x{foregroundError:X8}");
+
+        QueueDispatchDiagnostic(
+            $"{DateTimeOffset.Now:O} | HookLifecycle | stage=WinEventRegisterAttempt | eventMin=0x{RawInputInterop.EVENT_OBJECT_LOCATIONCHANGE:X4} | eventMax=0x{RawInputInterop.EVENT_OBJECT_LOCATIONCHANGE:X4} | flags=0x{RawInputInterop.WINEVENT_OUTOFCONTEXT:X8} | processFilter=0 | threadFilter=0 | nativeThread={_winEventRegistrationNativeThreadId} | managedThread={_winEventRegistrationManagedThreadId} | dispatcherThread={isDispatcherThread}");
+
+        _locationWinEventHook = RawInputInterop.SetWinEventHook(
+            RawInputInterop.EVENT_OBJECT_LOCATIONCHANGE,
             RawInputInterop.EVENT_OBJECT_LOCATIONCHANGE,
             IntPtr.Zero,
             _foregroundEventCallback,
             0,
             0,
-            RawInputInterop.WINEVENT_OUTOFCONTEXT | RawInputInterop.WINEVENT_SKIPOWNPROCESS);
+            RawInputInterop.WINEVENT_OUTOFCONTEXT);
 
-        if (_foregroundEventHook == IntPtr.Zero)
+        var locationError = _locationWinEventHook == IntPtr.Zero ? Marshal.GetLastPInvokeError() : 0;
+        QueueDispatchDiagnostic(
+            $"{DateTimeOffset.Now:O} | HookLifecycle | stage=WinEventRegisterResult | eventMin=0x{RawInputInterop.EVENT_OBJECT_LOCATIONCHANGE:X4} | eventMax=0x{RawInputInterop.EVENT_OBJECT_LOCATIONCHANGE:X4} | flags=0x{RawInputInterop.WINEVENT_OUTOFCONTEXT:X8} | handle=0x{_locationWinEventHook.ToInt64():X} | success={(_locationWinEventHook != IntPtr.Zero)} | win32=0x{locationError:X8}");
+
+        if (_foregroundWinEventHook == IntPtr.Zero || _locationWinEventHook == IntPtr.Zero)
         {
-            var error = Marshal.GetLastPInvokeError();
-            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AutoHookLifecycle | stage=HookInstallFailed | win32=0x{error:X8}");
-            SetStatus($"Automatic hook management failed to start (Win32 {error})");
+            StopAutomaticHookManagement("WinEventRegistrationFailed");
+            var combinedError = _foregroundWinEventHook == IntPtr.Zero ? foregroundError : locationError;
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AutoHookLifecycle | stage=HookInstallFailed | win32=0x{combinedError:X8}");
+            SetStatus($"Automatic hook management failed to start WinEvent hooks (Win32 {combinedError})");
             _foregroundEventCallback = null;
             return;
         }
 
-        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AutoHookLifecycle | stage=HookInstalled | handle=0x{_foregroundEventHook.ToInt64():X}");
+        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AutoHookLifecycle | stage=HookInstalled | foregroundHandle=0x{_foregroundWinEventHook.ToInt64():X} | locationHandle=0x{_locationWinEventHook.ToInt64():X}");
         SetStatus("Automatic hook management enabled");
         RefreshRdpInterceptionSnapshot("HookManagementStarted");
     }
 
     private void StopAutomaticHookManagement(string reason)
     {
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.Invoke(() => StopAutomaticHookManagement(reason));
+            return;
+        }
+
+        StopNativeEligibilityReevaluation();
+        _pendingNativeEligibilityReevaluationSource = null;
         CancelAutomaticReinstall($"Cancelled:{reason}");
 
-        if (_foregroundEventHook != IntPtr.Zero)
+        if (_foregroundWinEventHook != IntPtr.Zero)
         {
-            var hook = _foregroundEventHook;
-            _foregroundEventHook = IntPtr.Zero;
+            var hook = _foregroundWinEventHook;
+            _foregroundWinEventHook = IntPtr.Zero;
             if (!RawInputInterop.UnhookWinEvent(hook))
             {
                 var error = Marshal.GetLastPInvokeError();
-                QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AutoHookLifecycle | stage=HookUninstallFailed | handle=0x{hook.ToInt64():X} | win32=0x{error:X8}");
+                QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AutoHookLifecycle | stage=HookUninstallFailed | event=EVENT_SYSTEM_FOREGROUND | handle=0x{hook.ToInt64():X} | win32=0x{error:X8}");
             }
             else
             {
-                QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AutoHookLifecycle | stage=HookUninstalled | handle=0x{hook.ToInt64():X}");
+                QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AutoHookLifecycle | stage=HookUninstalled | event=EVENT_SYSTEM_FOREGROUND | handle=0x{hook.ToInt64():X}");
+            }
+        }
+
+        if (_locationWinEventHook != IntPtr.Zero)
+        {
+            var hook = _locationWinEventHook;
+            _locationWinEventHook = IntPtr.Zero;
+            if (!RawInputInterop.UnhookWinEvent(hook))
+            {
+                var error = Marshal.GetLastPInvokeError();
+                QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AutoHookLifecycle | stage=HookUninstallFailed | event=EVENT_OBJECT_LOCATIONCHANGE | handle=0x{hook.ToInt64():X} | win32=0x{error:X8}");
+            }
+            else
+            {
+                QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AutoHookLifecycle | stage=HookUninstalled | event=EVENT_OBJECT_LOCATIONCHANGE | handle=0x{hook.ToInt64():X}");
             }
         }
 
@@ -1207,6 +1648,9 @@ public partial class MainWindow : Window
         uint eventThread,
         uint eventTime)
     {
+        Interlocked.Increment(ref _winEventCallbackTotalCount);
+        Interlocked.Exchange(ref _lastWinEventCallbackUtcTicks, DateTimeOffset.UtcNow.UtcTicks);
+
         Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
         {
             if (eventType == RawInputInterop.EVENT_SYSTEM_FOREGROUND)
@@ -1216,6 +1660,17 @@ public partial class MainWindow : Window
             else if (eventType == RawInputInterop.EVENT_OBJECT_LOCATIONCHANGE)
             {
                 Interlocked.Increment(ref _locationNotificationCount);
+            }
+
+            if (_verboseWindowEventDiagnosticsEnabled)
+            {
+                QueueDispatchDiagnostic(
+                    $"{DateTimeOffset.Now:O} | HookLifecycle | stage=WinEventCallbackEntry | hook=0x{winEventHook.ToInt64():X} | eventType=0x{eventType:X} | hwnd=0x{hwnd.ToInt64():X} | objectId={idObject} | childId={idChild} | eventThread={eventThread} | eventTime={eventTime} | callbackTotal={Interlocked.Read(ref _winEventCallbackTotalCount)}");
+            }
+
+            if (_winEventValidationMonitorOnlyEnabled)
+            {
+                return;
             }
 
             LogWindowEventDiagnostic("Received", eventType, hwnd, idObject, idChild, eventThread, eventTime, null);
@@ -1278,9 +1733,11 @@ public partial class MainWindow : Window
     private void HandleForegroundChanged(IntPtr hwnd)
     {
         RefreshRdpInterceptionSnapshot("ForegroundChanged");
+        ScheduleNativeEligibilityReevaluation("ForegroundChanged");
 
         if (!TryCreateForegroundSnapshot(hwnd, out var snapshot))
         {
+            Interlocked.Increment(ref _nativeNotificationRejectedCount);
             LogWindowEventDiagnostic("Ignored", RawInputInterop.EVENT_SYSTEM_FOREGROUND, hwnd, unchecked((int)RawInputInterop.OBJID_WINDOW), 0, 0, 0, "ProcessUnavailable");
             QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | AutoHookLifecycle | stage=ForegroundIgnored | reason=ProcessUnavailable");
             return;
@@ -1323,6 +1780,7 @@ public partial class MainWindow : Window
     {
         if (idObject != unchecked((int)RawInputInterop.OBJID_WINDOW))
         {
+            Interlocked.Increment(ref _nativeNotificationRejectedCount);
             LogWindowEventDiagnostic("Ignored", RawInputInterop.EVENT_OBJECT_LOCATIONCHANGE, hwnd, idObject, 0, 0, 0, "ObjectIdNotWindow");
             return;
         }
@@ -1330,6 +1788,7 @@ public partial class MainWindow : Window
         var foreground = RawInputInterop.GetForegroundWindow();
         if (foreground == IntPtr.Zero)
         {
+            Interlocked.Increment(ref _nativeNotificationRejectedCount);
             LogWindowEventDiagnostic("Ignored", RawInputInterop.EVENT_OBJECT_LOCATIONCHANGE, hwnd, idObject, 0, 0, 0, "ForegroundUnavailable");
             return;
         }
@@ -1338,13 +1797,62 @@ public partial class MainWindow : Window
         var eventRoot = RawInputInterop.GetAncestor(hwnd, RawInputInterop.GA_ROOT);
         if (foregroundRoot == IntPtr.Zero || eventRoot == IntPtr.Zero || foregroundRoot != eventRoot)
         {
+            Interlocked.Increment(ref _nativeNotificationRejectedCount);
             LogWindowEventDiagnostic("Ignored", RawInputInterop.EVENT_OBJECT_LOCATIONCHANGE, hwnd, idObject, 0, 0, 0, "RootMismatch");
             return;
         }
 
         RefreshRdpInterceptionSnapshot("LocationChanged");
+        ScheduleNativeEligibilityReevaluation("LocationChanged");
         LogWindowEventDiagnostic("Accepted", RawInputInterop.EVENT_OBJECT_LOCATIONCHANGE, hwnd, idObject, 0, 0, 0, null);
         QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | HookLifecycle | stage=ForegroundLocationChanged | hwnd=0x{hwnd.ToInt64():X} | objectId={idObject}");
+    }
+
+    private void ScheduleNativeEligibilityReevaluation(string source)
+    {
+        if (EnableAutomaticHookManagementCheckBox.IsChecked != true)
+        {
+            return;
+        }
+
+        if (_nativeEligibilityReevaluationTimer is null)
+        {
+            _nativeEligibilityReevaluationTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher)
+            {
+                Interval = TimeSpan.FromMilliseconds(120)
+            };
+            _nativeEligibilityReevaluationTimer.Tick += NativeEligibilityReevaluationTimer_Tick;
+        }
+
+        _nativeEligibilityReevaluationTimer.Stop();
+        _pendingNativeEligibilityReevaluationSource = source;
+        _nativeEligibilityReevaluationTimer.Start();
+    }
+
+    private void StopNativeEligibilityReevaluation()
+    {
+        if (_nativeEligibilityReevaluationTimer is null)
+        {
+            return;
+        }
+
+        _nativeEligibilityReevaluationTimer.Stop();
+        _nativeEligibilityReevaluationTimer.Tick -= NativeEligibilityReevaluationTimer_Tick;
+        _nativeEligibilityReevaluationTimer = null;
+    }
+
+    private void NativeEligibilityReevaluationTimer_Tick(object? sender, EventArgs e)
+    {
+        if (_nativeEligibilityReevaluationTimer is null)
+        {
+            return;
+        }
+
+        var source = _pendingNativeEligibilityReevaluationSource;
+        _pendingNativeEligibilityReevaluationSource = null;
+        _nativeEligibilityReevaluationTimer.Stop();
+        RefreshRdpInterceptionSnapshot("NativeDelayedReevaluation");
+        LogWindowEventDiagnostic("DelayedReevaluation", RawInputInterop.EVENT_OBJECT_LOCATIONCHANGE, IntPtr.Zero, unchecked((int)RawInputInterop.OBJID_WINDOW), 0, 0, 0, source);
     }
 
     private void ScheduleAutomaticReinstall(HookLifecycleDecision decision, string triggerReason, bool mediaEnabled, bool shortcutEnabled)
@@ -1518,6 +2026,11 @@ public partial class MainWindow : Window
 
     private void RefreshRdpInterceptionSnapshot(string reason)
     {
+        if (IsNativeEligibilityTrigger(reason))
+        {
+            Interlocked.Increment(ref _nativeEligibilityEvaluationCount);
+        }
+
         var snapshot = _rdpWindowStateMonitor.CaptureSnapshot();
         var previousSnapshot = GetLastRdpSnapshot();
         SetLastRdpSnapshot(snapshot);
@@ -1543,6 +2056,18 @@ public partial class MainWindow : Window
             new RdpEligibilityTransitionState(snapshot.RootWindowHandle, eligible, snapshot.IsFullScreen, snapshot.EligibilityReason, snapshot.ForegroundProcessId).Key;
         if (RdpEligibilityTransitionTracker.IsTransition(_lastEligibilityLogKey, new RdpEligibilityTransitionState(snapshot.RootWindowHandle, eligible, snapshot.IsFullScreen, snapshot.EligibilityReason, snapshot.ForegroundProcessId)))
         {
+            _lastEligibilityTransitionAt = DateTimeOffset.UtcNow;
+            _lastEligibilityTransitionSource = reason;
+            Interlocked.Increment(ref _eligibilityTransitionCount);
+            if (IsNativeEligibilityTrigger(reason))
+            {
+                Interlocked.Increment(ref _nativeEligibilityTransitionCount);
+            }
+            else if (IsPeriodicEligibilityTrigger(reason))
+            {
+                Interlocked.Increment(ref _periodicEligibilityTransitionCount);
+            }
+
             _lastEligibilityLogKey = transitionKey;
             QueueDispatchDiagnostic(
                 $"{DateTimeOffset.Now:O} | InterceptionEligibility | stage=Transition | trigger={reason} | proc={snapshot.ForegroundProcessName}({snapshot.ForegroundProcessId}) | hwnd=0x{snapshot.ForegroundWindowHandle:X} | root=0x{snapshot.RootWindowHandle:X} | class={snapshot.RootClassName} | style=0x{snapshot.WindowStyle:X8} | exStyle=0x{snapshot.WindowExStyle:X8} | zoomed={snapshot.IsZoomed} | iconic={snapshot.IsIconic} | winBounds={FormatRect(snapshot.WindowLeft, snapshot.WindowTop, snapshot.WindowRight, snapshot.WindowBottom)} | frameBounds={FormatRect(snapshot.ExtendedFrameLeft, snapshot.ExtendedFrameTop, snapshot.ExtendedFrameRight, snapshot.ExtendedFrameBottom)} | monBounds={FormatRect(snapshot.MonitorLeft, snapshot.MonitorTop, snapshot.MonitorRight, snapshot.MonitorBottom)} | monWork={FormatRect(snapshot.MonitorWorkLeft, snapshot.MonitorWorkTop, snapshot.MonitorWorkRight, snapshot.MonitorWorkBottom)} | virtualBounds={FormatRect(snapshot.VirtualLeft, snapshot.VirtualTop, snapshot.VirtualRight, snapshot.VirtualBottom)} | spansVirtual={snapshot.SpansMultipleMonitors} | fullScreen={snapshot.IsFullScreen} | fullScreenReason={snapshot.FullScreenReason} | eligible={eligible} | eligibleReason={decision.SuppressionReason}");
@@ -1581,6 +2106,16 @@ public partial class MainWindow : Window
     private static string FormatRect(int left, int top, int right, int bottom)
     {
         return $"[{left},{top},{right},{bottom}]";
+    }
+
+    private static bool IsNativeEligibilityTrigger(string reason)
+    {
+        return reason is "ForegroundChanged" or "LocationChanged" or "NativeDelayedReevaluation";
+    }
+
+    private static bool IsPeriodicEligibilityTrigger(string reason)
+    {
+        return reason == "PeriodicEvaluation";
     }
 
     private void DirectHidEnabledChanged(object sender, RoutedEventArgs e)
@@ -2626,9 +3161,14 @@ public partial class MainWindow : Window
 
     private void Window_Closing(object? sender, CancelEventArgs e)
     {
+        PersistShortcutMappingsSetting();
         PersistRequireFullScreenSetting();
         PersistShortcutCaptureSetting();
-        StopPeriodicEligibilityEvaluation();
+        PersistPeriodicEligibilitySetting();
+        PersistPeriodicEligibilityLoggingSetting();
+        _periodicEligibilityController.Stop();
+        StopNativeEligibilityReevaluation();
+        _pendingNativeEligibilityReevaluationSource = null;
 
         if (_keyboardHookReinstallTimer is not null)
         {
@@ -2637,21 +3177,7 @@ public partial class MainWindow : Window
             _keyboardHookReinstallTimer = null;
         }
 
-        if (_automaticHookReinstallTimer is not null)
-        {
-            _automaticHookReinstallTimer.Stop();
-            _automaticHookReinstallTimer.Tick -= AutomaticHookReinstallTimer_Tick;
-            _automaticHookReinstallTimer = null;
-        }
-
-        if (_foregroundEventHook != IntPtr.Zero)
-        {
-            var hook = _foregroundEventHook;
-            _foregroundEventHook = IntPtr.Zero;
-            _ = RawInputInterop.UnhookWinEvent(hook);
-        }
-
-        _foregroundEventCallback = null;
+        StopAutomaticHookManagement("WindowClosing");
 
         _batchTimer.Stop();
         _localMediaSessionDiagnostics.SessionsChanged -= LocalMediaSessionDiagnostics_SessionsChanged;
@@ -2661,6 +3187,7 @@ public partial class MainWindow : Window
         }
         _overlayPresenter.Dispose();
         _dispatchWorker.Dispose();
+        _shortcutCommandDispatcher.Dispose();
         _directHidDiagnostics.Dispose();
         _keyboardHookDiagnostics.Dispose();
         _keyboardHookDiagnostics.ShortcutCaptureSnapshotChanged -= HandleShortcutCaptureSnapshotChanged;
@@ -2756,15 +3283,72 @@ public partial class MainWindow : Window
     {
         try
         {
+            var settingsPath = ConfigurationManager.OpenExeConfiguration(ConfigurationUserLevel.PerUserRoamingAndLocal).FilePath;
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=ConfigLoadStarted | settingsPath={settingsPath}");
             RequireFullScreenRdpCheckBox.IsChecked = Properties.Settings.Default.RequireFullScreenRdpWindow;
             CaptureWindowsKeyShortcutsOptionCheckBox.IsChecked = Properties.Settings.Default.CaptureWindowsKeyShortcuts;
+            EnablePeriodicEligibilityEvaluationCheckBox.IsChecked = Properties.Settings.Default.EnablePeriodicEligibilityEvaluation;
+            LogPeriodicEligibilityEvaluationsCheckBox.IsChecked = Properties.Settings.Default.LogPeriodicEligibilityEvaluations;
+            _logPeriodicEligibilityEvaluationsEnabled = LogPeriodicEligibilityEvaluationsCheckBox.IsChecked == true;
+
+            _shortcutMappingRows.Clear();
+            var loadedRows = ShortcutMappingPersistence.Deserialize(Properties.Settings.Default.ShortcutCommandMappings);
+            foreach (var row in loadedRows)
+            {
+                _shortcutMappingRows.Add(new ShortcutMappingRow
+                {
+                    ShortcutText = row.ShortcutText,
+                    CommandText = row.CommandText
+                });
+            }
+
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=ConfigLoaded | loadedCount={loadedRows.Count}");
         }
         catch (ConfigurationErrorsException exception)
         {
             QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | Settings | stage=LoadFailed | key=RequireFullScreenRdpWindow | error={exception.Message}");
             RequireFullScreenRdpCheckBox.IsChecked = true;
             CaptureWindowsKeyShortcutsOptionCheckBox.IsChecked = false;
+            EnablePeriodicEligibilityEvaluationCheckBox.IsChecked = false;
+            LogPeriodicEligibilityEvaluationsCheckBox.IsChecked = false;
+            _logPeriodicEligibilityEvaluationsEnabled = false;
+            _shortcutMappingRows.Clear();
         }
+    }
+
+    private void PersistShortcutMappingsSetting()
+    {
+        try
+        {
+            CommitShortcutMappingEditsForPersistence();
+            var serialized = ShortcutMappingPersistence.Serialize(_shortcutMappingRows.Select((row, index) => new ShortcutMappingDraft(index, row.ShortcutText, row.CommandText)));
+            var settingsPath = ConfigurationManager.OpenExeConfiguration(ConfigurationUserLevel.PerUserRoamingAndLocal).FilePath;
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=SettingsSaveAttempted | settingsPath={settingsPath} | rowCount={_shortcutMappingRows.Count}");
+            Properties.Settings.Default.ShortcutCommandMappings = serialized;
+            Properties.Settings.Default.Save();
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=SettingsSaveSucceeded | persistedCount={_shortcutMappingRows.Count}");
+        }
+        catch (ConfigurationErrorsException exception)
+        {
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=SettingsSaveFailed | key=ShortcutCommandMappings | error={exception.Message}");
+        }
+    }
+
+    private void CommitShortcutMappingEditsForPersistence()
+    {
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.Invoke(CommitShortcutMappingEditsForPersistence);
+            return;
+        }
+
+        if (ShortcutMappingsDataGrid is null)
+        {
+            return;
+        }
+
+        _ = ShortcutMappingsDataGrid.CommitEdit(System.Windows.Controls.DataGridEditingUnit.Cell, true);
+        _ = ShortcutMappingsDataGrid.CommitEdit(System.Windows.Controls.DataGridEditingUnit.Row, true);
     }
 
     private void PersistRequireFullScreenSetting()
@@ -2780,6 +3364,19 @@ public partial class MainWindow : Window
         }
     }
 
+    private void PersistPeriodicEligibilityLoggingSetting()
+    {
+        try
+        {
+            Properties.Settings.Default.LogPeriodicEligibilityEvaluations = LogPeriodicEligibilityEvaluationsCheckBox.IsChecked == true;
+            Properties.Settings.Default.Save();
+        }
+        catch (ConfigurationErrorsException exception)
+        {
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | Settings | stage=SaveFailed | key=LogPeriodicEligibilityEvaluations | error={exception.Message}");
+        }
+    }
+
     private void PersistShortcutCaptureSetting()
     {
         try
@@ -2790,6 +3387,19 @@ public partial class MainWindow : Window
         catch (ConfigurationErrorsException exception)
         {
             QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | Settings | stage=SaveFailed | key=CaptureWindowsKeyShortcuts | error={exception.Message}");
+        }
+    }
+
+    private void PersistPeriodicEligibilitySetting()
+    {
+        try
+        {
+            Properties.Settings.Default.EnablePeriodicEligibilityEvaluation = EnablePeriodicEligibilityEvaluationCheckBox.IsChecked == true;
+            Properties.Settings.Default.Save();
+        }
+        catch (ConfigurationErrorsException exception)
+        {
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | Settings | stage=SaveFailed | key=EnablePeriodicEligibilityEvaluation | error={exception.Message}");
         }
     }
 

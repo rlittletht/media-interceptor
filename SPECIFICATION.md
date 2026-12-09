@@ -87,6 +87,26 @@ Only after user approval. Evaluate WH_KEYBOARD_LL for observed media VKs, narrow
   - no synthetic reinjection,
   - no final mapping/configuration UI.
 
+## Phase 5 — shortcut command mappings (current)
+- Add a `Shortcuts` tab immediately after `Settings` with a standard editable mapping grid (`Shortcut`, `Command`) and add/remove row controls.
+- Keep Windows key implicit for all mappings; parse an AutoHotkey-compatible subset for modifiers and primary key:
+  - modifiers: `^` (Ctrl), `!` (Alt), `+` (Shift), optional side qualifiers `<` and `>`.
+  - primary key examples: letters/digits, function keys, arrows/navigation keys, numpad keys.
+- Reject unsupported syntax explicitly (for example `#`, `*`, `~`, `$`, `&`, and hotstring/`::` patterns).
+- Validate mappings before activation:
+  - both `Shortcut` and `Command` are required,
+  - parser errors surface in UI,
+  - overlapping/conflicting mappings are rejected.
+- Runtime matching must reuse existing recognized shortcut events from the current `WH_KEYBOARD_LL` capture pipeline. Do not add a second keyboard hook or a second recognition state machine.
+- Maintain a thread-safe immutable snapshot of validated mappings for non-blocking lookup from recognized shortcut diagnostics.
+- Execute mapped commands asynchronously outside hook callbacks:
+  - queue launch requests and process them on background worker execution,
+  - support quoted executable paths and argument tails,
+  - use `ProcessStartInfo` with `UseShellExecute=false`,
+  - fail closed on parse/start failures and log errors.
+- Persist mapping rows with existing user settings infrastructure using original user-entered strings.
+- Add diagnostic source `ShortcutCommand` with stages for recognized, matched, queued, attempted, launch succeeded, launch failed, and validation failures.
+
 ### Phase 4 automatic hook management extension (current)
 - Reuse existing delayed automatic hook reinstall infrastructure for hook-order-sensitive shortcut capture scenarios.
 - Auto-reinstall scheduling must occur when hook demand is enabled and full-screen RDP eligibility is true, including:
@@ -103,7 +123,18 @@ Only after user approval. Evaluate WH_KEYBOARD_LL for observed media VKs, narrow
 - Defer reinstall while shortcut capture is active/draining or suppressed key releases remain outstanding, then reschedule using existing delay.
 - Do not add periodic reinstall timers.
 - Keep reinstall on existing hook-owning UI/dispatcher thread without changing foreground focus.
-- Supplement WinEvent-driven detection with lightweight periodic eligibility evaluation (default 250ms) reusing the same foreground snapshot/full-screen classifier and transition dedupe state.
+- Supplement WinEvent-driven detection with lightweight periodic eligibility evaluation (250ms) reusing the same foreground snapshot/full-screen classifier and transition dedupe state.
+- Keep periodic eligibility evaluation enabled by default via persisted `Enable Periodic Eligibility Evaluation` setting.
+- Add independent persisted `Log Periodic Eligibility Evaluations` setting (default off) that controls only tick-level periodic evaluation logging.
+- Meaningful eligibility transitions and lifecycle policy operations must continue to be logged regardless of periodic tick-logging setting.
+- Add native monitoring counters for foreground/location receipt, filtered rejection, native-triggered evaluations/transitions, and periodic evaluations/transitions.
+- WinEvent validation mode requirements:
+  - Register two independent WinEvent hooks (`EVENT_SYSTEM_FOREGROUND` and `EVENT_OBJECT_LOCATIONCHANGE`) with `eventMin == eventMax` per hook.
+  - Use `hmodWinEventProc=IntPtr.Zero`, `idProcess=0`, `idThread=0`, `dwFlags=WINEVENT_OUTOFCONTEXT` for baseline callback-delivery validation.
+  - Keep callback delegate and both native hook handles alive for app lifetime while monitoring is enabled.
+  - Register/unregister on the WPF dispatcher thread and log registration attempts/results including thread identity and hook handles.
+  - Increment raw callback counters before filtering/marshaling and expose callback totals/timestamps in status UI independent of diagnostic logging toggles.
+- Native callback processing may schedule a short coalesced delayed eligibility reevaluation to handle full-screen state-settling timing.
 - Do not trigger reinstall on polling cadence alone; only meaningful eligibility/lifecycle policy transitions may schedule or cancel pending reinstall requests.
 - Add opt-in verbose window-event diagnostics (default off) that logs received foreground/location notifications before app-level filtering with accept/ignore reason metadata.
 

@@ -233,7 +233,7 @@ internal sealed class KeyboardHookDiagnostics : IDisposable
                     decision.ShouldSuppress,
                     decision.SuppressionReason);
 
-                if (isTrackedMediaKey || CaptureAllKeys)
+                if (isTrackedMediaKey || CaptureAllKeys || recognizedShortcut is not null)
                 {
                     var state = message is RawInputInterop.WM_KEYDOWN or RawInputInterop.WM_SYSKEYDOWN
                         ? "Down"
