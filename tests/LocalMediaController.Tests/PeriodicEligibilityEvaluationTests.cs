@@ -17,7 +17,7 @@ public sealed class PeriodicEligibilityEvaluationSettingsTests
             .SingleOrDefault();
 
         Assert.NotNull(defaultValue);
-        Assert.Equal("True", defaultValue!.Value);
+        Assert.Equal("False", defaultValue!.Value);
     }
 
     [Fact]

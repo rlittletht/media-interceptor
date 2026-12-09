@@ -3006,7 +3006,7 @@ public partial class MainWindow : Window
             QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | Settings | stage=LoadFailed | key=RequireFullScreenRdpWindow | error={exception.Message}");
             RequireFullScreenRdpCheckBox.IsChecked = true;
             CaptureWindowsKeyShortcutsOptionCheckBox.IsChecked = false;
-            EnablePeriodicEligibilityEvaluationCheckBox.IsChecked = true;
+            EnablePeriodicEligibilityEvaluationCheckBox.IsChecked = false;
             LogPeriodicEligibilityEvaluationsCheckBox.IsChecked = false;
             _logPeriodicEligibilityEvaluationsEnabled = false;
         }

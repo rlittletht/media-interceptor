@@ -27,8 +27,14 @@ Current phase: **Phase 4 diagnostics hardening + automatic hook lifecycle reliab
 - Opt-in verbose window-event diagnostics (default off) including pre-filter notification metadata and ignore reasons.
 - Extended hook diagnostics status with transition timing/source and notification/evaluation counters.
 - Diagnostic toggles now split into behavior vs verbosity:
-  - `Enable Periodic Eligibility Evaluation` (default on) controls fallback timer behavior.
+	- `Enable Periodic Eligibility Evaluation` (default off) controls fallback timer behavior.
   - `Log Periodic Eligibility Evaluations` (default off) controls only per-tick periodic diagnostic logging.
+- Main window UI reorganized into five tabs without behavior changes:
+  - Home,
+  - Settings,
+  - Commands,
+  - Media sessions and commands,
+  - Diagnostics.
 
 ## User-confirmed manual findings
 - Local media and volume control functionality was working before Windows shortcut capture development began.
@@ -56,7 +62,8 @@ Current phase: **Phase 4 diagnostics hardening + automatic hook lifecycle reliab
 - Startup now explicitly activates WinEvent registration when automatic management is enabled; shutdown unhooks both handles via dispatcher-thread lifecycle path.
 - Raw callback-entry instrumentation now increments total callback count and updates last-callback timestamp before filtering/evaluation.
 - Added `WinEvent Monitor Only (diagnostic)` mode to isolate native callback delivery from eligibility/lifecycle integration.
-- Periodic eligibility fallback (250ms) enabled by default with independent periodic tick-logging toggle.
+- Periodic eligibility fallback (250ms) retains independent periodic tick-logging toggle.
+- UI organization update moved existing controls into dedicated tabs and groups while preserving x:Name, event handlers, and existing behavior.
 - Eligibility transition diagnostics now include previous/current process/HWND/full-screen/eligibility and transition source.
 - Status panel fields for:
   - current foreground HWND/process,
@@ -84,6 +91,7 @@ Current phase: **Phase 4 diagnostics hardening + automatic hook lifecycle reliab
 - Are remaining misses predominantly notification-loss, notification-ordering, or still-uncovered state-settling timing edge cases?
 
 ## Latest automated results
+- `dotnet build LocalMediaController.slnx -c Debug` — **passed**.
 - `dotnet build LocalMediaController.slnx -c Debug` — **passed**.
 - `run_tests` (`Project=LocalMediaController.Tests`) — **passed** (176 total, 176 passed, 0 failed).
 

@@ -4,237 +4,266 @@
         Title="Local Media Controller - Phase 2 Diagnostics"
         Height="1280" Width="1180"
         Closing="Window_Closing">
-    <ScrollViewer VerticalScrollBarVisibility="Auto"
-                  HorizontalScrollBarVisibility="Disabled">
-        <Grid Margin="10">
-            <Grid.RowDefinitions>
-                <RowDefinition Height="Auto"/>
-                <RowDefinition Height="Auto"/>
-                <RowDefinition Height="Auto"/>
-                <RowDefinition Height="Auto"/>
-                <RowDefinition Height="Auto"/>
-                <RowDefinition Height="Auto"/>
-                <RowDefinition Height="2*" MinHeight="160"/>
-                <RowDefinition Height="3*" MinHeight="180"/>
-                <RowDefinition Height="2*" MinHeight="120"/>
-            </Grid.RowDefinitions>
+    <Grid Margin="10">
+        <TabControl SelectedIndex="0">
+            <TabItem Header="Home">
+                <Grid Margin="8">
+                    <DockPanel>
+                        <TextBlock DockPanel.Dock="Left" FontWeight="Bold" FontSize="16" Text="Raw Input diagnostic status"/>
+                        <TextBlock x:Name="StatusText" Margin="12,2,0,0" TextWrapping="Wrap"/>
+                    </DockPanel>
+                </Grid>
+            </TabItem>
 
-        <DockPanel Grid.Row="0" Margin="0,0,0,8">
-            <TextBlock DockPanel.Dock="Left" FontWeight="Bold" FontSize="16" Text="Raw Input diagnostic status"/>
-            <TextBlock x:Name="StatusText" Margin="12,2,0,0" TextWrapping="Wrap"/>
-        </DockPanel>
+            <TabItem Header="Settings">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <StackPanel Margin="8">
+                        <GroupBox Header="Input and interception" Margin="0,0,0,8">
+                            <WrapPanel Margin="8,6,8,8">
+                                <CheckBox x:Name="RawInputEnabledCheckBox" Content="Enable RawInput" IsChecked="True" Margin="0,0,16,6" Checked="RawInputEnabledChanged" Unchecked="RawInputEnabledChanged"/>
+                                <CheckBox x:Name="KeyboardHookEnabledCheckBox" Content="Enable KeyboardHook" IsChecked="True" Margin="0,0,16,6" Checked="KeyboardHookEnabledChanged" Unchecked="KeyboardHookEnabledChanged"/>
+                                <CheckBox x:Name="CaptureWindowsKeyShortcutsOptionCheckBox" Content="Capture Windows Key Shortcuts (experimental)" IsChecked="False" Margin="0,0,16,6" Checked="SuppressionOptionsChanged" Unchecked="SuppressionOptionsChanged"/>
+                                <CheckBox x:Name="SuppressMediaKeysCheckBox" Content="Suppress Media Keys" IsChecked="True" Margin="0,0,16,6" Checked="SuppressionOptionsChanged" Unchecked="SuppressionOptionsChanged"/>
+                                <CheckBox x:Name="RdpForegroundOnlyCheckBox" Content="RDP Foreground Only" IsChecked="True" Margin="0,0,16,6" Checked="SuppressionOptionsChanged" Unchecked="SuppressionOptionsChanged"/>
+                                <CheckBox x:Name="RequireFullScreenRdpCheckBox" Content="Require Full-Screen RDP Window" IsChecked="True" Margin="0,0,16,6" Checked="SuppressionOptionsChanged" Unchecked="SuppressionOptionsChanged"/>
+                            </WrapPanel>
+                        </GroupBox>
 
-        <WrapPanel Grid.Row="1" Margin="0,0,0,8">
-            <CheckBox x:Name="RawInputEnabledCheckBox" Content="Enable RawInput" IsChecked="True" Margin="0,0,16,0" Checked="RawInputEnabledChanged" Unchecked="RawInputEnabledChanged"/>
-            <CheckBox x:Name="KeyboardHookEnabledCheckBox" Content="Enable KeyboardHook" IsChecked="True" Margin="0,0,16,0" Checked="KeyboardHookEnabledChanged" Unchecked="KeyboardHookEnabledChanged"/>
-            <CheckBox x:Name="KeyboardHookAllKeysCheckBox" Content="KeyboardHook capture all keys (diagnostic)" IsChecked="False" Margin="0,0,16,0" Checked="KeyboardHookAllKeysChanged" Unchecked="KeyboardHookAllKeysChanged"/>
-            <CheckBox x:Name="CaptureWindowsKeyShortcutsOptionCheckBox" Content="Capture Windows Key Shortcuts (experimental)" IsChecked="False" Margin="0,0,16,0" Checked="SuppressionOptionsChanged" Unchecked="SuppressionOptionsChanged"/>
-            <CheckBox x:Name="SuppressMediaKeysCheckBox" Content="Suppress Media Keys" IsChecked="True" Margin="0,0,16,0" Checked="SuppressionOptionsChanged" Unchecked="SuppressionOptionsChanged"/>
-            <CheckBox x:Name="RdpForegroundOnlyCheckBox" Content="RDP Foreground Only" IsChecked="True" Margin="0,0,16,0" Checked="SuppressionOptionsChanged" Unchecked="SuppressionOptionsChanged"/>
-            <CheckBox x:Name="RequireFullScreenRdpCheckBox" Content="Require Full-Screen RDP Window" IsChecked="True" Margin="0,0,16,0" Checked="SuppressionOptionsChanged" Unchecked="SuppressionOptionsChanged"/>
-            <CheckBox x:Name="EnableAutomaticHookManagementCheckBox" Content="Enable Automatic Hook Management" IsChecked="True" Margin="0,0,16,0" Checked="AutomaticHookManagementChanged" Unchecked="AutomaticHookManagementChanged"/>
-            <CheckBox x:Name="VerboseWindowEventDiagnosticsCheckBox" Content="Verbose Window Event Diagnostics" IsChecked="False" Margin="0,0,16,0" Checked="WindowEventDiagnosticsChanged" Unchecked="WindowEventDiagnosticsChanged"/>
-            <CheckBox x:Name="WinEventValidationMonitorOnlyCheckBox"
-                      Content="WinEvent Monitor Only (diagnostic)"
-                      IsChecked="False"
-                      Margin="0,0,16,0"
-                      ToolTip="Registers WinEvent hooks and counts raw callbacks without eligibility filtering or lifecycle actions."
-                      Checked="WinEventValidationMonitorOnlyChanged"
-                      Unchecked="WinEventValidationMonitorOnlyChanged"/>
-            <CheckBox x:Name="EnableLocalMediaActionsCheckBox" Content="Enable Local Media Actions" IsChecked="True" Margin="0,0,16,0" Checked="EnableLocalMediaActionsChanged" Unchecked="EnableLocalMediaActionsChanged"/>
-            <CheckBox x:Name="EnableOverlayAnimationsCheckBox" Content="Enable Overlay Animations" IsChecked="True" Margin="0,0,16,0" Checked="OverlayAnimationsChanged" Unchecked="OverlayAnimationsChanged"/>
-            <Button Content="Reinstall Keyboard Hook" Width="165" Margin="0,0,8,0" Click="ReinstallKeyboardHook_Click"/>
-            <TextBlock Text="Delay (s)" Margin="0,3,6,0"/>
-            <TextBox x:Name="KeyboardHookReinstallDelaySecondsTextBox" Width="48" Margin="0,0,16,0" Text="5"/>
-            <TextBlock Text="Auto delay (ms)" Margin="0,3,6,0"/>
-            <TextBox x:Name="AutomaticHookReinstallDelayMsTextBox" Width="58" Margin="0,0,16,0" Text="250"/>
-            <CheckBox x:Name="DirectHidEnabledCheckBox" Content="Enable DirectHid" IsChecked="False" Margin="0,0,16,0" Checked="DirectHidEnabledChanged" Unchecked="DirectHidEnabledChanged"/>
-            <CheckBox x:Name="MediaOnlyCheckBox" Content="Media-only display" IsChecked="True" Margin="0,0,16,0" Checked="DiagnosticFilterToggleChanged" Unchecked="DiagnosticFilterToggleChanged"/>
-            <CheckBox x:Name="KeyboardCheckBox" Content="Enable ordinary keyboard diagnostics" IsChecked="False" Margin="0,0,16,0" Checked="DiagnosticFilterToggleChanged" Unchecked="DiagnosticFilterToggleChanged"/>
-            <CheckBox x:Name="EnablePeriodicEligibilityEvaluationCheckBox"
-                      Content="Enable Periodic Eligibility Evaluation"
-                      IsChecked="True"
-                      Margin="0,0,16,0"
-                      ToolTip="Supplements native foreground/location window events and can help when full-screen transitions are not detected automatically."
-                      Checked="PeriodicEligibilityEvaluationChanged"
-                      Unchecked="PeriodicEligibilityEvaluationChanged"/>
-            <CheckBox x:Name="LogPeriodicEligibilityEvaluationsCheckBox"
-                      Content="Log Periodic Eligibility Evaluations"
-                      IsChecked="False"
-                      Margin="0,0,16,0"
-                      ToolTip="Logs each periodic eligibility evaluation tick. This does not affect periodic evaluation behavior or hook management."
-                      Checked="PeriodicEligibilityLoggingChanged"
-                      Unchecked="PeriodicEligibilityLoggingChanged"/>
-        </WrapPanel>
+                        <GroupBox Header="Keyboard hook management" Margin="0,0,0,8">
+                            <WrapPanel Margin="8,6,8,8">
+                                <CheckBox x:Name="EnableAutomaticHookManagementCheckBox" Content="Enable Automatic Hook Management" IsChecked="True" Margin="0,0,16,6" Checked="AutomaticHookManagementChanged" Unchecked="AutomaticHookManagementChanged"/>
+                                <TextBlock Text="Keyboard reinstall hook delay (s)" Margin="0,3,6,0"/>
+                                <TextBox x:Name="KeyboardHookReinstallDelaySecondsTextBox" Width="48" Margin="0,0,16,6" Text="5"/>
+                                <TextBlock Text="Auto delay (ms)" Margin="0,3,6,0"/>
+                                <TextBox x:Name="AutomaticHookReinstallDelayMsTextBox" Width="58" Margin="0,0,16,6" Text="250"/>
+                            </WrapPanel>
+                        </GroupBox>
 
-        <WrapPanel Grid.Row="2" Margin="0,0,0,8">
-            <Button Content="Refresh DirectHid devices" Width="165" Margin="0,0,8,0" Click="DirectHidRefresh_Click"/>
-            <ComboBox x:Name="DirectHidDeviceComboBox" Width="650" Margin="0,0,8,0" DisplayMemberPath="DisplayName" SelectedValuePath="DevicePath"/>
-            <Button Content="Open" Width="80" Margin="0,0,8,0" Click="DirectHidOpen_Click"/>
-            <Button Content="Close" Width="80" Margin="0,0,8,0" Click="DirectHidClose_Click"/>
-            <TextBox x:Name="FilterTextBox" Width="220" Margin="0,0,8,0" TextChanged="DiagnosticFilterTextChanged"/>
-            <TextBlock Text="Text filter" Margin="0,3,12,0"/>
-            <ComboBox x:Name="DiagnosticSourceFilterComboBox" Width="170" Margin="0,0,8,0" SelectionChanged="DiagnosticFilterSelectionChanged">
-                <ComboBoxItem IsSelected="True" Content="All sources"/>
-                <ComboBoxItem Content="RawInput"/>
-                <ComboBoxItem Content="KeyboardHook"/>
-                <ComboBoxItem Content="DirectHid"/>
-                <ComboBoxItem Content="KeyboardHookLifecycle"/>
-                <ComboBoxItem Content="AutoHookLifecycle"/>
-                <ComboBoxItem Content="HookLifecycle"/>
-                <ComboBoxItem Content="InterceptionEligibility"/>
-                <ComboBoxItem Content="ShortcutCapture"/>
-                <ComboBoxItem Content="LocalActionDispatch"/>
-                <ComboBoxItem Content="LocalOverlay"/>
-                <ComboBoxItem Content="Gsmtc"/>
-                <ComboBoxItem Content="PandoraHotKey"/>
-                <ComboBoxItem Content="WindowDiscovery"/>
-                <ComboBoxItem Content="ExperimentalCommand"/>
-                <ComboBoxItem Content="Settings"/>
-            </ComboBox>
-            <ComboBox x:Name="DiagnosticSeverityFilterComboBox" Width="120" Margin="0,0,8,0" SelectionChanged="DiagnosticFilterSelectionChanged">
-                <ComboBoxItem IsSelected="True" Content="All severity"/>
-                <ComboBoxItem Content="Info"/>
-                <ComboBoxItem Content="Warning"/>
-                <ComboBoxItem Content="Error"/>
-            </ComboBox>
-            <CheckBox x:Name="AutoScrollDiagnosticsCheckBox" Content="Auto-scroll" IsChecked="True" Margin="0,0,12,0"/>
-            <CheckBox x:Name="PauseDiagnosticsDisplayCheckBox" Content="Pause display updates" IsChecked="False" Margin="0,0,12,0" Checked="PauseDiagnosticsDisplayChanged" Unchecked="PauseDiagnosticsDisplayChanged"/>
-            <Button Content="Clear" Width="70" Margin="0,0,8,0" Click="Clear_Click"/>
-            <Button Content="Copy selected" Width="100" Margin="0,0,8,0" Click="CopySelected_Click"/>
-            <Button Content="Copy displayed" Width="105" Margin="0,0,8,0" Click="Copy_Click"/>
-            <Button Content="Copy retained" Width="100" Margin="0,0,8,0" Click="CopyRetained_Click"/>
-            <Button Content="Save retained..." Width="110" Margin="0,0,8,0" Click="SaveRetained_Click"/>
-            <Button Content="Refresh devices" Width="110" Click="Refresh_Click"/>
-        </WrapPanel>
+                        <GroupBox Header="Local media" Margin="0,0,0,8">
+                            <WrapPanel Margin="8,6,8,8">
+                                <CheckBox x:Name="EnableLocalMediaActionsCheckBox" Content="Enable Local Media Actions" IsChecked="True" Margin="0,0,16,6" Checked="EnableLocalMediaActionsChanged" Unchecked="EnableLocalMediaActionsChanged"/>
+                                <CheckBox x:Name="EnableOverlayAnimationsCheckBox" Content="Enable Overlay Animations" IsChecked="True" Margin="0,0,16,6" Checked="OverlayAnimationsChanged" Unchecked="OverlayAnimationsChanged"/>
+                                <TextBlock Text="Volume step (%)" Margin="0,3,6,0"/>
+                                <TextBox x:Name="VolumeStepPercentTextBox" Width="44" Text="2" Margin="0,0,16,6"/>
+                            </WrapPanel>
+                        </GroupBox>
 
-        <GroupBox Grid.Row="3" Header="Local action dispatch test" Margin="0,0,0,6">
-            <WrapPanel Margin="8,4,8,8">
-                <TextBlock Text="Volume step (%)" Margin="0,3,6,0"/>
-                <TextBox x:Name="VolumeStepPercentTextBox" Width="44" Text="2" Margin="0,0,16,0"/>
-                <Button Content="Volume +" Width="86" Margin="0,0,8,0" Click="ManualVolumeUp_Click"/>
-                <Button Content="Volume -" Width="86" Margin="0,0,8,0" Click="ManualVolumeDown_Click"/>
-                <Button Content="Mute" Width="70" Margin="0,0,8,0" Click="ManualMute_Click"/>
-                <Button Content="Next" Width="70" Margin="0,0,8,0" Click="ManualNext_Click"/>
-                <Button Content="Previous" Width="80" Margin="0,0,8,0" Click="ManualPrevious_Click"/>
-                <Button Content="Play/Pause" Width="90" Margin="0,0,8,0" Click="ManualPlayPause_Click"/>
-                <Button Content="Stop" Width="70" Margin="0,0,12,0" Click="ManualStop_Click"/>
-                <Button Content="Refresh Volume State" Width="140" Margin="0,0,8,0" Click="RefreshVolumeState_Click"/>
-                <TextBlock x:Name="LocalVolumeStateText" Margin="4,3,0,0"/>
-            </WrapPanel>
-        </GroupBox>
+                        <GroupBox Header="Diagnostic settings">
+                            <WrapPanel Margin="8,6,8,8">
+                                <CheckBox x:Name="KeyboardHookAllKeysCheckBox" Content="KeyboardHook capture all keys (diagnostic)" IsChecked="False" Margin="0,0,16,6" Checked="KeyboardHookAllKeysChanged" Unchecked="KeyboardHookAllKeysChanged"/>
+                                <CheckBox x:Name="VerboseWindowEventDiagnosticsCheckBox" Content="Verbose Window Event Diagnostics" IsChecked="False" Margin="0,0,16,6" Checked="WindowEventDiagnosticsChanged" Unchecked="WindowEventDiagnosticsChanged"/>
+                                <CheckBox x:Name="WinEventValidationMonitorOnlyCheckBox"
+                                          Content="WinEvent Monitor Only (diagnostic)"
+                                          IsChecked="False"
+                                          Margin="0,0,16,6"
+                                          ToolTip="Registers WinEvent hooks and counts raw callbacks without eligibility filtering or lifecycle actions."
+                                          Checked="WinEventValidationMonitorOnlyChanged"
+                                          Unchecked="WinEventValidationMonitorOnlyChanged"/>
+                                <CheckBox x:Name="DirectHidEnabledCheckBox" Content="Enable DirectHid" IsChecked="False" Margin="0,0,16,6" Checked="DirectHidEnabledChanged" Unchecked="DirectHidEnabledChanged"/>
+                                <CheckBox x:Name="MediaOnlyCheckBox" Content="Media-only display" IsChecked="True" Margin="0,0,16,6" Checked="DiagnosticFilterToggleChanged" Unchecked="DiagnosticFilterToggleChanged"/>
+                                <CheckBox x:Name="KeyboardCheckBox" Content="Enable ordinary keyboard diagnostics" IsChecked="False" Margin="0,0,16,6" Checked="DiagnosticFilterToggleChanged" Unchecked="DiagnosticFilterToggleChanged"/>
+                                <CheckBox x:Name="EnablePeriodicEligibilityEvaluationCheckBox"
+                                          Content="Enable Periodic Eligibility Evaluation"
+                                          IsChecked="False"
+                                          Margin="0,0,16,6"
+                                          ToolTip="Supplements native foreground/location window events and can help when full-screen transitions are not detected automatically."
+                                          Checked="PeriodicEligibilityEvaluationChanged"
+                                          Unchecked="PeriodicEligibilityEvaluationChanged"/>
+                                <CheckBox x:Name="LogPeriodicEligibilityEvaluationsCheckBox"
+                                          Content="Log Periodic Eligibility Evaluations"
+                                          IsChecked="False"
+                                          Margin="0,0,16,6"
+                                          ToolTip="Logs each periodic eligibility evaluation tick. This does not affect periodic evaluation behavior or hook management."
+                                          Checked="PeriodicEligibilityLoggingChanged"
+                                          Unchecked="PeriodicEligibilityLoggingChanged"/>
+                            </WrapPanel>
+                        </GroupBox>
+                    </StackPanel>
+                </ScrollViewer>
+            </TabItem>
 
-        <GroupBox Grid.Row="4" Header="Hook diagnostics status" Margin="0,0,0,6">
-            <StackPanel Margin="8,4,8,8">
-                <TextBlock Foreground="#555"
-                           Text="Diagnostics include RawInput, KeyboardHook and DirectHid. Local media actions are optional and disabled by default."/>
-                <TextBlock x:Name="KeyboardHookCallbackCountText" Margin="0,4,0,2" Foreground="#555" FontFamily="Consolas"/>
-                <TextBlock x:Name="ShortcutCaptureEnabledStateStatusText" Foreground="#555" FontFamily="Consolas"/>
-                <TextBlock x:Name="ShortcutCaptureEligibilityStateStatusText" Foreground="#555" FontFamily="Consolas"/>
-                <TextBlock x:Name="ShortcutCaptureStateStatusText" Foreground="#555" FontFamily="Consolas"/>
-                <TextBlock x:Name="ShortcutCaptureModifiersStatusText" Foreground="#555" FontFamily="Consolas"/>
-                <TextBlock x:Name="ShortcutCaptureSuppressedKeysStatusText" Foreground="#555" FontFamily="Consolas"/>
-                <TextBlock x:Name="ShortcutCaptureLastShortcutStatusText" Foreground="#555" FontFamily="Consolas"/>
-                <TextBlock x:Name="ShortcutCaptureRecognitionCountStatusText" Foreground="#555" FontFamily="Consolas"/>
-            <TextBlock x:Name="ForegroundWindowStatusText" Foreground="#555" FontFamily="Consolas"/>
-            <TextBlock x:Name="FullScreenClassificationStatusText" Foreground="#555" FontFamily="Consolas"/>
-            <TextBlock x:Name="InterceptionEligibilityStatusText" Foreground="#555" FontFamily="Consolas"/>
-            <TextBlock x:Name="EligibilityEvaluationTimingStatusText" Foreground="#555" FontFamily="Consolas"/>
-            <TextBlock x:Name="EligibilityTransitionStatusText" Foreground="#555" FontFamily="Consolas"/>
-            <TextBlock x:Name="WinEventRegistrationStatusText" Foreground="#555" FontFamily="Consolas"/>
-            <TextBlock x:Name="WindowEventCountersStatusText" Foreground="#555" FontFamily="Consolas"/>
-            </StackPanel>
-        </GroupBox>
+            <TabItem Header="Commands">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <StackPanel Margin="8">
+                        <GroupBox Header="Keyboard hook" Margin="0,0,0,8">
+                            <WrapPanel Margin="8,6,8,8">
+                                <Button Content="Reinstall Keyboard Hook" Width="165" Margin="0,0,8,0" Click="ReinstallKeyboardHook_Click"/>
+                            </WrapPanel>
+                        </GroupBox>
 
-        <GroupBox Grid.Row="5" Header="Local media sessions" Margin="0,0,0,6">
-            <DockPanel Margin="8,4,8,8">
-                <Button DockPanel.Dock="Top" Content="Refresh Media Sessions" Width="160" Margin="0,0,0,8" Click="RefreshMediaSessions_Click"/>
-                <ListBox x:Name="LocalMediaSessionsList" FontFamily="Consolas" FontSize="11" Height="120"/>
-            </DockPanel>
-        </GroupBox>
+                        <GroupBox Header="Local action dispatch test" Margin="0,0,0,8">
+                            <WrapPanel Margin="8,6,8,8">
+                                <Button Content="Volume +" Width="86" Margin="0,0,8,0" Click="ManualVolumeUp_Click"/>
+                                <Button Content="Volume -" Width="86" Margin="0,0,8,0" Click="ManualVolumeDown_Click"/>
+                                <Button Content="Mute" Width="70" Margin="0,0,8,0" Click="ManualMute_Click"/>
+                                <Button Content="Next" Width="70" Margin="0,0,8,0" Click="ManualNext_Click"/>
+                                <Button Content="Previous" Width="80" Margin="0,0,8,0" Click="ManualPrevious_Click"/>
+                                <Button Content="Play/Pause" Width="90" Margin="0,0,8,0" Click="ManualPlayPause_Click"/>
+                                <Button Content="Stop" Width="70" Margin="0,0,12,0" Click="ManualStop_Click"/>
+                                <Button Content="Refresh Volume State" Width="140" Margin="0,0,8,0" Click="RefreshVolumeState_Click"/>
+                                <TextBlock x:Name="LocalVolumeStateText" Margin="4,3,0,0"/>
+                            </WrapPanel>
+                        </GroupBox>
 
-        <GroupBox Grid.Row="6" Header="Application Media Commands" Margin="0,0,0,6">
-            <DockPanel Margin="8,4,8,8">
-                <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,8">
-                    <Button Content="Refresh Application Windows" Width="190" Margin="0,0,8,0" Click="RefreshApplicationWindows_Click"/>
-                    <TextBlock Text="Filter" VerticalAlignment="Center" Margin="0,0,6,0"/>
-                    <TextBox x:Name="ApplicationWindowFilterTextBox" Width="260" Margin="0,0,10,0" TextChanged="ApplicationWindowFilterTextBox_TextChangedWithRefresh"/>
-                    <TextBlock Text="Process" VerticalAlignment="Center" Margin="0,0,6,0"/>
-                    <TextBox x:Name="ApplicationWindowProcessFilterTextBox" Width="140" Margin="0,0,10,0" TextChanged="ApplicationWindowFilterTextBox_TextChangedWithRefresh"/>
-                    <TextBlock Text="PID" VerticalAlignment="Center" Margin="0,0,6,0"/>
-                    <TextBox x:Name="ApplicationWindowPidFilterTextBox" Width="70" Margin="0,0,10,0" TextChanged="ApplicationWindowFilterTextBox_TextChangedWithRefresh"/>
-                    <CheckBox x:Name="IncludeHiddenWindowsCheckBox" Content="Include hidden" Margin="0,0,10,0" Checked="WindowDiscoveryOptionChanged" Unchecked="WindowDiscoveryOptionChanged"/>
-                    <CheckBox x:Name="IncludeChildWindowsCheckBox" Content="Include child" Margin="0,0,10,0" Checked="WindowDiscoveryOptionChanged" Unchecked="WindowDiscoveryOptionChanged"/>
-                    <CheckBox x:Name="IncludeMessageOnlyWindowsCheckBox" Content="Include message-only" Margin="0,0,10,0" Checked="WindowDiscoveryOptionChanged" Unchecked="WindowDiscoveryOptionChanged"/>
-                    <TextBlock Text="Target" VerticalAlignment="Center" Margin="0,0,6,0"/>
-                    <ComboBox x:Name="AppCommandTargetModeComboBox" Width="170" Margin="0,0,10,0" SelectedIndex="0">
-                        <ComboBoxItem Content="Selected Window"/>
-                        <ComboBoxItem Content="Shell Window"/>
-                        <ComboBoxItem Content="SendInput Synthetic"/>
-                    </ComboBox>
-                    <TextBlock Text="Delay (s)" VerticalAlignment="Center" Margin="0,0,6,0"/>
-                    <TextBox x:Name="AppCommandDelaySecondsTextBox" Width="48" Margin="0,0,10,0" Text="0"/>
-                    <TextBlock Text="Synthetic handling" VerticalAlignment="Center" Margin="0,0,6,0"/>
-                    <ComboBox x:Name="SyntheticMediaHandlingModeComboBox" Width="220" Margin="0,0,10,0" SelectedIndex="0" SelectionChanged="SyntheticMediaHandlingModeChanged">
-                        <ComboBoxItem Content="Apply normal suppression policy"/>
-                        <ComboBoxItem Content="Always pass through"/>
-                        <ComboBoxItem Content="Always suppress"/>
-                    </ComboBox>
-                    <Button Content="Play/Pause" Width="85" Margin="0,0,6,0" Click="AppCommandPlayPause_Click"/>
-                    <Button Content="Play" Width="65" Margin="0,0,6,0" Click="AppCommandPlay_Click"/>
-                    <Button Content="Pause" Width="65" Margin="0,0,6,0" Click="AppCommandPause_Click"/>
-                    <Button Content="Next Track" Width="85" Margin="0,0,6,0" Click="AppCommandNext_Click"/>
-                    <Button Content="Previous Track" Width="100" Margin="0,0,6,0" Click="AppCommandPrevious_Click"/>
-                    <Button Content="Stop" Width="65" Click="AppCommandStop_Click"/>
-                </WrapPanel>
-                <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,8">
-                    <TextBlock Text="WM_HOTKEY HWND" VerticalAlignment="Center" Margin="0,0,6,0"/>
-                    <TextBox x:Name="HotKeyTargetHwndTextBox" Width="100" Margin="0,0,8,0" Text="0" TextChanged="HotKeyFieldsChanged"/>
-                    <Button Content="Find Pandora Window" Width="140" Margin="0,0,8,0" Click="FindPandoraWindow_Click"/>
-                    <TextBlock Text="ID" VerticalAlignment="Center" Margin="0,0,6,0"/>
-                    <TextBox x:Name="HotKeyIdTextBox" Width="54" Margin="0,0,8,0" Text="0" TextChanged="HotKeyFieldsChanged"/>
-                    <TextBlock Text="Modifiers" VerticalAlignment="Center" Margin="0,0,6,0"/>
-                    <TextBox x:Name="HotKeyModifiersTextBox" Width="54" Margin="0,0,8,0" Text="0" TextChanged="HotKeyFieldsChanged"/>
-                    <TextBlock Text="VK" VerticalAlignment="Center" Margin="0,0,6,0"/>
-                    <ComboBox x:Name="HotKeyVirtualKeyComboBox" Width="190" Margin="0,0,10,0" SelectionChanged="HotKeyFieldsChanged" SelectedIndex="0">
-                        <ComboBoxItem Content="VK_MEDIA_PLAY_PAUSE (0xB3)" Tag="179"/>
-                        <ComboBoxItem Content="VK_MEDIA_NEXT_TRACK (0xB0)" Tag="176"/>
-                        <ComboBoxItem Content="VK_MEDIA_PREV_TRACK (0xB1)" Tag="177"/>
-                        <ComboBoxItem Content="VK_MEDIA_STOP (0xB2)" Tag="178"/>
-                    </ComboBox>
-                    <TextBlock Text="wParam" VerticalAlignment="Center" Margin="0,0,6,0"/>
-                    <TextBlock x:Name="HotKeyWParamValueText" Width="95" VerticalAlignment="Center" Margin="0,0,10,0" FontFamily="Consolas"/>
-                    <TextBlock Text="lParam" VerticalAlignment="Center" Margin="0,0,6,0"/>
-                    <TextBlock x:Name="HotKeyLParamValueText" Width="95" VerticalAlignment="Center" Margin="0,0,10,0" FontFamily="Consolas"/>
-                    <Button Content="Post WM_HOTKEY" Width="120" Click="PostHotKeyMessage_Click"/>
-                </WrapPanel>
-                <ListBox x:Name="ApplicationMediaWindowsList" FontFamily="Consolas" FontSize="11" Height="140" DisplayMemberPath="DisplayText" SelectionChanged="ApplicationMediaWindowsList_SelectionChanged"/>
-            </DockPanel>
-        </GroupBox>
+                        <GroupBox Header="Device commands">
+                            <WrapPanel Margin="8,6,8,8">
+                                <Button Content="Refresh DirectHid devices" Width="165" Margin="0,0,8,0" Click="DirectHidRefresh_Click"/>
+                                <ComboBox x:Name="DirectHidDeviceComboBox" Width="650" Margin="0,0,8,0" DisplayMemberPath="DisplayName" SelectedValuePath="DevicePath"/>
+                                <Button Content="Open" Width="80" Margin="0,0,8,0" Click="DirectHidOpen_Click"/>
+                                <Button Content="Close" Width="80" Margin="0,0,8,0" Click="DirectHidClose_Click"/>
+                                <Button Content="Refresh devices" Width="110" Click="Refresh_Click"/>
+                            </WrapPanel>
+                        </GroupBox>
+                    </StackPanel>
+                </ScrollViewer>
+            </TabItem>
 
-        <GridSplitter Grid.Row="6"
-                      Height="6"
-                      VerticalAlignment="Bottom"
-                      HorizontalAlignment="Stretch"
-                      Background="#22000000"
-                      ResizeDirection="Rows"
-                      ResizeBehavior="PreviousAndNext"
-                      ShowsPreview="True"/>
+            <TabItem Header="Media sessions and commands">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <StackPanel Margin="8">
+                        <GroupBox Header="Local media sessions" Margin="0,0,0,8">
+                            <DockPanel Margin="8,4,8,8">
+                                <Button DockPanel.Dock="Top" Content="Refresh Media Sessions" Width="160" Margin="0,0,0,8" Click="RefreshMediaSessions_Click"/>
+                                <ListBox x:Name="LocalMediaSessionsList" FontFamily="Consolas" FontSize="11" Height="120"/>
+                            </DockPanel>
+                        </GroupBox>
 
-        <ListBox x:Name="DiagnosticList" Grid.Row="7" Height="320" FontFamily="Consolas" FontSize="12" SelectionMode="Extended"/>
+                        <GroupBox Header="Application Media Commands">
+                            <DockPanel Margin="8,4,8,8">
+                                <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+                                    <Button Content="Refresh Application Windows" Width="190" Margin="0,0,8,0" Click="RefreshApplicationWindows_Click"/>
+                                    <TextBlock Text="Filter" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                    <TextBox x:Name="ApplicationWindowFilterTextBox" Width="260" Margin="0,0,10,0" TextChanged="ApplicationWindowFilterTextBox_TextChangedWithRefresh"/>
+                                    <TextBlock Text="Process" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                    <TextBox x:Name="ApplicationWindowProcessFilterTextBox" Width="140" Margin="0,0,10,0" TextChanged="ApplicationWindowFilterTextBox_TextChangedWithRefresh"/>
+                                    <TextBlock Text="PID" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                    <TextBox x:Name="ApplicationWindowPidFilterTextBox" Width="70" Margin="0,0,10,0" TextChanged="ApplicationWindowFilterTextBox_TextChangedWithRefresh"/>
+                                    <CheckBox x:Name="IncludeHiddenWindowsCheckBox" Content="Include hidden" Margin="0,0,10,0" Checked="WindowDiscoveryOptionChanged" Unchecked="WindowDiscoveryOptionChanged"/>
+                                    <CheckBox x:Name="IncludeChildWindowsCheckBox" Content="Include child" Margin="0,0,10,0" Checked="WindowDiscoveryOptionChanged" Unchecked="WindowDiscoveryOptionChanged"/>
+                                    <CheckBox x:Name="IncludeMessageOnlyWindowsCheckBox" Content="Include message-only" Margin="0,0,10,0" Checked="WindowDiscoveryOptionChanged" Unchecked="WindowDiscoveryOptionChanged"/>
+                                    <TextBlock Text="Target" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                    <ComboBox x:Name="AppCommandTargetModeComboBox" Width="170" Margin="0,0,10,0" SelectedIndex="0">
+                                        <ComboBoxItem Content="Selected Window"/>
+                                        <ComboBoxItem Content="Shell Window"/>
+                                        <ComboBoxItem Content="SendInput Synthetic"/>
+                                    </ComboBox>
+                                    <TextBlock Text="Delay (s)" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                    <TextBox x:Name="AppCommandDelaySecondsTextBox" Width="48" Margin="0,0,10,0" Text="0"/>
+                                    <TextBlock Text="Synthetic handling" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                    <ComboBox x:Name="SyntheticMediaHandlingModeComboBox" Width="220" Margin="0,0,10,0" SelectedIndex="0" SelectionChanged="SyntheticMediaHandlingModeChanged">
+                                        <ComboBoxItem Content="Apply normal suppression policy"/>
+                                        <ComboBoxItem Content="Always pass through"/>
+                                        <ComboBoxItem Content="Always suppress"/>
+                                    </ComboBox>
+                                    <Button Content="Play/Pause" Width="85" Margin="0,0,6,0" Click="AppCommandPlayPause_Click"/>
+                                    <Button Content="Play" Width="65" Margin="0,0,6,0" Click="AppCommandPlay_Click"/>
+                                    <Button Content="Pause" Width="65" Margin="0,0,6,0" Click="AppCommandPause_Click"/>
+                                    <Button Content="Next Track" Width="85" Margin="0,0,6,0" Click="AppCommandNext_Click"/>
+                                    <Button Content="Previous Track" Width="100" Margin="0,0,6,0" Click="AppCommandPrevious_Click"/>
+                                    <Button Content="Stop" Width="65" Click="AppCommandStop_Click"/>
+                                </WrapPanel>
+                                <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+                                    <TextBlock Text="WM_HOTKEY HWND" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                    <TextBox x:Name="HotKeyTargetHwndTextBox" Width="100" Margin="0,0,8,0" Text="0" TextChanged="HotKeyFieldsChanged"/>
+                                    <Button Content="Find Pandora Window" Width="140" Margin="0,0,8,0" Click="FindPandoraWindow_Click"/>
+                                    <TextBlock Text="ID" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                    <TextBox x:Name="HotKeyIdTextBox" Width="54" Margin="0,0,8,0" Text="0" TextChanged="HotKeyFieldsChanged"/>
+                                    <TextBlock Text="Modifiers" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                    <TextBox x:Name="HotKeyModifiersTextBox" Width="54" Margin="0,0,8,0" Text="0" TextChanged="HotKeyFieldsChanged"/>
+                                    <TextBlock Text="VK" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                    <ComboBox x:Name="HotKeyVirtualKeyComboBox" Width="190" Margin="0,0,10,0" SelectionChanged="HotKeyFieldsChanged" SelectedIndex="0">
+                                        <ComboBoxItem Content="VK_MEDIA_PLAY_PAUSE (0xB3)" Tag="179"/>
+                                        <ComboBoxItem Content="VK_MEDIA_NEXT_TRACK (0xB0)" Tag="176"/>
+                                        <ComboBoxItem Content="VK_MEDIA_PREV_TRACK (0xB1)" Tag="177"/>
+                                        <ComboBoxItem Content="VK_MEDIA_STOP (0xB2)" Tag="178"/>
+                                    </ComboBox>
+                                    <TextBlock Text="wParam" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                    <TextBlock x:Name="HotKeyWParamValueText" Width="95" VerticalAlignment="Center" Margin="0,0,10,0" FontFamily="Consolas"/>
+                                    <TextBlock Text="lParam" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                    <TextBlock x:Name="HotKeyLParamValueText" Width="95" VerticalAlignment="Center" Margin="0,0,10,0" FontFamily="Consolas"/>
+                                    <Button Content="Post WM_HOTKEY" Width="120" Click="PostHotKeyMessage_Click"/>
+                                </WrapPanel>
+                                <ListBox x:Name="ApplicationMediaWindowsList" FontFamily="Consolas" FontSize="11" Height="140" DisplayMemberPath="DisplayText" SelectionChanged="ApplicationMediaWindowsList_SelectionChanged"/>
+                            </DockPanel>
+                        </GroupBox>
+                    </StackPanel>
+                </ScrollViewer>
+            </TabItem>
 
-        <GridSplitter Grid.Row="7"
-                      Height="6"
-                      VerticalAlignment="Bottom"
-                      HorizontalAlignment="Stretch"
-                      Background="#22000000"
-                      ResizeDirection="Rows"
-                      ResizeBehavior="PreviousAndNext"
-                      ShowsPreview="True"/>
+            <TabItem Header="Diagnostics">
+                <Grid Margin="8">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*" MinHeight="220"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
 
-            <GroupBox Grid.Row="8" Header="Enumerated Raw Input devices" Margin="0,8,0,0">
-                <ListBox x:Name="DeviceList" FontFamily="Consolas" FontSize="11"/>
-            </GroupBox>
-        </Grid>
-    </ScrollViewer>
+                    <GroupBox Grid.Row="0" Header="Hook diagnostics status" Margin="0,0,0,8">
+                        <StackPanel Margin="8,4,8,8">
+                            <TextBlock Foreground="#555"
+                                       Text="Diagnostics include RawInput, KeyboardHook and DirectHid. Local media actions are optional and disabled by default."/>
+                            <TextBlock x:Name="KeyboardHookCallbackCountText" Margin="0,4,0,2" Foreground="#555" FontFamily="Consolas"/>
+                            <TextBlock x:Name="ShortcutCaptureEnabledStateStatusText" Foreground="#555" FontFamily="Consolas"/>
+                            <TextBlock x:Name="ShortcutCaptureEligibilityStateStatusText" Foreground="#555" FontFamily="Consolas"/>
+                            <TextBlock x:Name="ShortcutCaptureStateStatusText" Foreground="#555" FontFamily="Consolas"/>
+                            <TextBlock x:Name="ShortcutCaptureModifiersStatusText" Foreground="#555" FontFamily="Consolas"/>
+                            <TextBlock x:Name="ShortcutCaptureSuppressedKeysStatusText" Foreground="#555" FontFamily="Consolas"/>
+                            <TextBlock x:Name="ShortcutCaptureLastShortcutStatusText" Foreground="#555" FontFamily="Consolas"/>
+                            <TextBlock x:Name="ShortcutCaptureRecognitionCountStatusText" Foreground="#555" FontFamily="Consolas"/>
+                            <TextBlock x:Name="ForegroundWindowStatusText" Foreground="#555" FontFamily="Consolas"/>
+                            <TextBlock x:Name="FullScreenClassificationStatusText" Foreground="#555" FontFamily="Consolas"/>
+                            <TextBlock x:Name="InterceptionEligibilityStatusText" Foreground="#555" FontFamily="Consolas"/>
+                            <TextBlock x:Name="EligibilityEvaluationTimingStatusText" Foreground="#555" FontFamily="Consolas"/>
+                            <TextBlock x:Name="EligibilityTransitionStatusText" Foreground="#555" FontFamily="Consolas"/>
+                            <TextBlock x:Name="WinEventRegistrationStatusText" Foreground="#555" FontFamily="Consolas"/>
+                            <TextBlock x:Name="WindowEventCountersStatusText" Foreground="#555" FontFamily="Consolas"/>
+                        </StackPanel>
+                    </GroupBox>
+
+                    <WrapPanel Grid.Row="1" Margin="0,0,0,8">
+                        <TextBox x:Name="FilterTextBox" Width="220" Margin="0,0,8,0" TextChanged="DiagnosticFilterTextChanged"/>
+                        <TextBlock Text="Text filter" Margin="0,3,12,0"/>
+                        <ComboBox x:Name="DiagnosticSourceFilterComboBox" Width="170" Margin="0,0,8,0" SelectionChanged="DiagnosticFilterSelectionChanged">
+                            <ComboBoxItem IsSelected="True" Content="All sources"/>
+                            <ComboBoxItem Content="RawInput"/>
+                            <ComboBoxItem Content="KeyboardHook"/>
+                            <ComboBoxItem Content="DirectHid"/>
+                            <ComboBoxItem Content="KeyboardHookLifecycle"/>
+                            <ComboBoxItem Content="AutoHookLifecycle"/>
+                            <ComboBoxItem Content="HookLifecycle"/>
+                            <ComboBoxItem Content="InterceptionEligibility"/>
+                            <ComboBoxItem Content="ShortcutCapture"/>
+                            <ComboBoxItem Content="LocalActionDispatch"/>
+                            <ComboBoxItem Content="LocalOverlay"/>
+                            <ComboBoxItem Content="Gsmtc"/>
+                            <ComboBoxItem Content="PandoraHotKey"/>
+                            <ComboBoxItem Content="WindowDiscovery"/>
+                            <ComboBoxItem Content="ExperimentalCommand"/>
+                            <ComboBoxItem Content="Settings"/>
+                        </ComboBox>
+                        <ComboBox x:Name="DiagnosticSeverityFilterComboBox" Width="120" Margin="0,0,8,0" SelectionChanged="DiagnosticFilterSelectionChanged">
+                            <ComboBoxItem IsSelected="True" Content="All severity"/>
+                            <ComboBoxItem Content="Info"/>
+                            <ComboBoxItem Content="Warning"/>
+                            <ComboBoxItem Content="Error"/>
+                        </ComboBox>
+                        <CheckBox x:Name="AutoScrollDiagnosticsCheckBox" Content="Auto-scroll" IsChecked="True" Margin="0,0,12,0"/>
+                        <CheckBox x:Name="PauseDiagnosticsDisplayCheckBox" Content="Pause display updates" IsChecked="False" Margin="0,0,12,0" Checked="PauseDiagnosticsDisplayChanged" Unchecked="PauseDiagnosticsDisplayChanged"/>
+                        <Button Content="Clear" Width="70" Margin="0,0,8,0" Click="Clear_Click"/>
+                        <Button Content="Copy selected" Width="100" Margin="0,0,8,0" Click="CopySelected_Click"/>
+                        <Button Content="Copy displayed" Width="105" Margin="0,0,8,0" Click="Copy_Click"/>
+                        <Button Content="Copy retained" Width="100" Margin="0,0,8,0" Click="CopyRetained_Click"/>
+                        <Button Content="Save retained..." Width="110" Margin="0,0,8,0" Click="SaveRetained_Click"/>
+                    </WrapPanel>
+
+                    <ListBox x:Name="DiagnosticList" Grid.Row="2" FontFamily="Consolas" FontSize="12" SelectionMode="Extended"/>
+
+                    <GroupBox Grid.Row="3" Header="Enumerated Raw Input devices" Margin="0,8,0,0">
+                        <ListBox x:Name="DeviceList" FontFamily="Consolas" FontSize="11" Height="140"/>
+                    </GroupBox>
+                </Grid>
+            </TabItem>
+        </TabControl>
+    </Grid>
 </Window>
