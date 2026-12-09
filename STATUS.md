@@ -67,6 +67,11 @@ Current phase: **Phase 5 shortcut command mappings + Phase 4 lifecycle reliabili
   - edit-ending events can occur before values are fully committed,
   - commit scheduling now defers validation/publication to background dispatcher after commit,
   - invalid edits preserve the last valid runtime snapshot rather than clearing active mappings.
+- Additional dispatch root cause confirmed for current manual failure:
+  - recognized non-media shortcuts were only published to `HookDiagnosticEvent` when `CaptureAllKeys` was enabled,
+  - normal shortcut capture mode (`CaptureAllKeys` off) still updated shortcut capture snapshot/status and suppression state,
+  - but `MainWindow.AddKeyboardHookDiagnostic` (which invokes `TryDispatchShortcutCommand`) never received recognized shortcut events.
+  - Fix: publish `HookDiagnosticEvent` for recognized shortcuts regardless of `CaptureAllKeys`, preserving suppression behavior and callback return ordering.
 
 ## Implemented but awaiting manual validation
 - Verbose window-event diagnostics toggle and pre-filter callback logging with accepted/ignored reasons.
@@ -108,7 +113,7 @@ Current phase: **Phase 5 shortcut command mappings + Phase 4 lifecycle reliabili
 
 ## Latest automated results
 - `dotnet build LocalMediaController.slnx -c Debug` — **passed**.
-- `run_tests` (`Project=LocalMediaController.Tests`) — **passed** (203 total, 203 passed, 0 failed).
+- `run_tests` (`Project=LocalMediaController.Tests`) — **passed** (updated after dispatch integration fixes).
 
 Automated success does **not** imply manual RDP behavior is fully validated.
 
@@ -125,7 +130,9 @@ Automated success does **not** imply manual RDP behavior is fully validated.
 5. Add shortcut mappings in `Shortcuts` tab and verify recognized shortcuts queue and launch intended local commands.
 6. Confirm persistence round-trip in real app session by checking diagnostics `ShortcutCommand` load/save path and mapping counts.
 7. Confirm validation behavior for unsupported syntax/conflicts and verify invalid edits preserve last valid runtime snapshot.
-8. Update DECISIONS/HISTORY with validated environment-specific event behavior.
+8. Validate new correlation-id shortcut execution trace (`ShortcutRecognized` -> `RecognitionPublished` -> `MappingLookup*` -> `CommandQueued` -> `CommandDequeued` -> `ProcessLaunch*`).
+9. Validate `Test selected shortcut` button executes via production shortcut dispatcher path.
+10. Update DECISIONS/HISTORY with validated environment-specific event behavior.
 
 ## Remaining development phases
 - **Phase 6**: tray/startup packaging and lifecycle hardening (not started).

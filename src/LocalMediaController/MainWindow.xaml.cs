@@ -114,6 +114,15 @@ public partial class MainWindow : Window
     private ShortcutMappingSnapshot _lastValidShortcutMappings = ShortcutMappingSnapshot.Empty;
     private readonly ObservableCollection<ShortcutMappingRow> _shortcutMappingRows = [];
     private bool _shortcutPublicationScheduled;
+    private long _shortcutDispatchRecognitionPublishedCount;
+    private long _shortcutDispatchLookupCount;
+    private long _shortcutDispatchMatchedCount;
+    private long _shortcutDispatchQueuedCount;
+    private long _shortcutLaunchAttemptedCount;
+    private long _shortcutLaunchSucceededCount;
+    private long _shortcutLaunchFailedCount;
+    private string _lastMatchedShortcutMapping = "(none)";
+    private string _lastCommandDispatchResult = "(none)";
     private static readonly HashSet<string> ExcludedWindowProcesses = new(StringComparer.OrdinalIgnoreCase)
     {
         "msrdc",
@@ -247,7 +256,7 @@ public partial class MainWindow : Window
             SetStatus,
             QueueDispatchDiagnostic,
             HandleDispatchExecutionCompleted);
-        _shortcutCommandDispatcher = new ShortcutCommandDispatcher(new DefaultShortcutProcessLauncher(), QueueDispatchDiagnostic);
+        _shortcutCommandDispatcher = new ShortcutCommandDispatcher(new DefaultShortcutProcessLauncher(), QueueDispatchDiagnostic, HandleShortcutCommandDispatchEvent);
         ApplyKeyboardHookOptions();
         UpdateDispatchConfigurationSnapshot();
         _batchTimer = new DispatcherTimer
@@ -777,6 +786,9 @@ public partial class MainWindow : Window
             return;
         }
 
+        var correlationId = $"SC-{DateTimeOffset.UtcNow:yyyyMMddHHmmssfff}-{Interlocked.Increment(ref _shortcutDispatchRecognitionPublishedCount)}";
+        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=ShortcutRecognized | correlationId={correlationId} | shortcut={recognizedShortcut}");
+
         ShortcutMappingSnapshot snapshot;
         int snapshotGeneration;
         lock (_shortcutMappingGate)
@@ -785,34 +797,77 @@ public partial class MainWindow : Window
             snapshotGeneration = _shortcutMappingSnapshotGeneration;
         }
 
-        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=Recognized | shortcut={recognizedShortcut} | modifiers={diagnostic.ModifierState} | snapshotGeneration={snapshotGeneration} | mappingCount={snapshot.Mappings.Length}");
+        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=RecognitionPublished | correlationId={correlationId} | snapshotGeneration={snapshotGeneration} | mappingCount={snapshot.Mappings.Length}");
+
+        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=Recognized | correlationId={correlationId} | shortcut={recognizedShortcut} | modifiers={diagnostic.ModifierState} | snapshotGeneration={snapshotGeneration} | mappingCount={snapshot.Mappings.Length}");
 
         if (!ShortcutRecognizer.TryGetPrimaryVirtualKey(recognizedShortcut, out var primaryVirtualKey))
         {
-            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=Skipped | reason=PrimaryKeyParseFailed | shortcut={recognizedShortcut} | snapshotGeneration={snapshotGeneration} | mappingCount={snapshot.Mappings.Length}");
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=Skipped | correlationId={correlationId} | reason=PrimaryKeyParseFailed | shortcut={recognizedShortcut} | snapshotGeneration={snapshotGeneration} | mappingCount={snapshot.Mappings.Length}");
             return;
         }
 
         if (!ShortcutRecognizer.TryCreatePhysicalState(diagnostic.ModifierState, out var modifierState))
         {
-            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=Skipped | reason=ModifierStateParseFailed | shortcut={recognizedShortcut} | modifiers={diagnostic.ModifierState} | primaryVk=0x{primaryVirtualKey:X2} | snapshotGeneration={snapshotGeneration} | mappingCount={snapshot.Mappings.Length}");
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=Skipped | correlationId={correlationId} | reason=ModifierStateParseFailed | shortcut={recognizedShortcut} | modifiers={diagnostic.ModifierState} | primaryVk=0x{primaryVirtualKey:X2} | snapshotGeneration={snapshotGeneration} | mappingCount={snapshot.Mappings.Length}");
             return;
         }
 
+        Interlocked.Increment(ref _shortcutDispatchLookupCount);
+        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=MappingLookupStarted | correlationId={correlationId} | shortcut={recognizedShortcut} | primaryVk=0x{primaryVirtualKey:X2} | physicalModifiers={diagnostic.ModifierState} | normalizedModifiers={FormatPhysicalModifiers(modifierState)} | snapshotGeneration={snapshotGeneration} | mappingCount={snapshot.Mappings.Length}");
+
         var mapping = snapshot.FindMatch(primaryVirtualKey, modifierState);
-        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=Lookup | shortcut={recognizedShortcut} | primaryVk=0x{primaryVirtualKey:X2} | normalizedModifiers={FormatPhysicalModifiers(modifierState)} | snapshotGeneration={snapshotGeneration} | mappingCount={snapshot.Mappings.Length}");
+        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=Lookup | correlationId={correlationId} | shortcut={recognizedShortcut} | primaryVk=0x{primaryVirtualKey:X2} | normalizedModifiers={FormatPhysicalModifiers(modifierState)} | snapshotGeneration={snapshotGeneration} | mappingCount={snapshot.Mappings.Length}");
 
         if (mapping is null)
         {
             var reason = snapshot.Mappings.Length == 0 ? "NoActiveMappings" : "NoMatchingMapping";
-            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=NoMatch | reason={reason} | shortcut={recognizedShortcut} | primaryVk=0x{primaryVirtualKey:X2} | normalizedModifiers={FormatPhysicalModifiers(modifierState)} | snapshotGeneration={snapshotGeneration} | mappingCount={snapshot.Mappings.Length}");
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=MappingLookupUnmatched | correlationId={correlationId} | reason={reason} | shortcut={recognizedShortcut} | primaryVk=0x{primaryVirtualKey:X2} | normalizedModifiers={FormatPhysicalModifiers(modifierState)} | snapshotGeneration={snapshotGeneration} | mappingCount={snapshot.Mappings.Length}");
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=NoMatch | correlationId={correlationId} | reason={reason} | shortcut={recognizedShortcut} | primaryVk=0x{primaryVirtualKey:X2} | normalizedModifiers={FormatPhysicalModifiers(modifierState)} | snapshotGeneration={snapshotGeneration} | mappingCount={snapshot.Mappings.Length}");
             return;
         }
 
-        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=Matched | shortcut={recognizedShortcut} | row={mapping.RowIndex + 1} | primaryVk=0x{primaryVirtualKey:X2} | normalizedModifiers={FormatPhysicalModifiers(modifierState)} | snapshotGeneration={snapshotGeneration} | mappingCount={snapshot.Mappings.Length} | command={mapping.CommandText}");
-        if (!_shortcutCommandDispatcher.TryQueue(recognizedShortcut, mapping.CommandText))
+        Interlocked.Increment(ref _shortcutDispatchMatchedCount);
+        _lastMatchedShortcutMapping = $"{mapping.ShortcutText} -> {mapping.CommandText}";
+        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=MappingLookupMatched | correlationId={correlationId} | configuredShortcut={mapping.ShortcutText} | row={mapping.RowIndex + 1}");
+        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=Matched | correlationId={correlationId} | shortcut={recognizedShortcut} | row={mapping.RowIndex + 1} | primaryVk=0x{primaryVirtualKey:X2} | normalizedModifiers={FormatPhysicalModifiers(modifierState)} | snapshotGeneration={snapshotGeneration} | mappingCount={snapshot.Mappings.Length} | command={mapping.CommandText}");
+        if (!_shortcutCommandDispatcher.TryQueue(recognizedShortcut, mapping.CommandText, correlationId))
         {
-            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=QueueFailed | shortcut={recognizedShortcut} | row={mapping.RowIndex + 1}");
+            _lastCommandDispatchResult = "QueueFailed";
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=QueueFailed | correlationId={correlationId} | shortcut={recognizedShortcut} | row={mapping.RowIndex + 1}");
+            return;
+        }
+
+        Interlocked.Increment(ref _shortcutDispatchQueuedCount);
+        _lastCommandDispatchResult = "Queued";
+        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=CommandQueued | correlationId={correlationId} | shortcut={recognizedShortcut} | command={mapping.CommandText}");
+    }
+
+    private void HandleShortcutCommandDispatchEvent(ShortcutCommandDispatchEvent dispatchEvent)
+    {
+        switch (dispatchEvent.Stage)
+        {
+            case ShortcutCommandDispatchStage.DispatcherReceived:
+                QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=DispatcherReceived | correlationId={dispatchEvent.CorrelationId} | shortcut={dispatchEvent.Shortcut}");
+                break;
+            case ShortcutCommandDispatchStage.CommandDequeued:
+                QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=CommandDequeued | correlationId={dispatchEvent.CorrelationId} | shortcut={dispatchEvent.Shortcut}");
+                break;
+            case ShortcutCommandDispatchStage.ProcessLaunchAttempted:
+                Interlocked.Increment(ref _shortcutLaunchAttemptedCount);
+                _lastCommandDispatchResult = "LaunchAttempted";
+                QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=ProcessLaunchAttempted | correlationId={dispatchEvent.CorrelationId} | shortcut={dispatchEvent.Shortcut} | command={dispatchEvent.Command}");
+                break;
+            case ShortcutCommandDispatchStage.ProcessLaunchSucceeded:
+                Interlocked.Increment(ref _shortcutLaunchSucceededCount);
+                _lastCommandDispatchResult = $"LaunchSucceeded pid={dispatchEvent.ProcessId?.ToString() ?? "(null)"}";
+                QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=ProcessLaunchSucceeded | correlationId={dispatchEvent.CorrelationId} | shortcut={dispatchEvent.Shortcut} | processId={dispatchEvent.ProcessId?.ToString() ?? "(null)"}");
+                break;
+            case ShortcutCommandDispatchStage.ProcessLaunchFailed:
+                Interlocked.Increment(ref _shortcutLaunchFailedCount);
+                _lastCommandDispatchResult = $"LaunchFailed error={dispatchEvent.Error ?? "UnknownError"}";
+                QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=ProcessLaunchFailed | correlationId={dispatchEvent.CorrelationId} | shortcut={dispatchEvent.Shortcut} | error={dispatchEvent.Error ?? "UnknownError"}");
+                break;
         }
     }
 
@@ -826,6 +881,69 @@ public partial class MainWindow : Window
         if (modifiers.LeftShift) parts.Add("LShift");
         if (modifiers.RightShift) parts.Add("RShift");
         return parts.Count == 0 ? "(none)" : string.Join('+', parts);
+    }
+
+    private void ShortcutMappingsDataGrid_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
+    {
+        UpdateShortcutMappingSelectionState();
+    }
+
+    private void UpdateShortcutMappingSelectionState()
+    {
+        if (TestSelectedShortcutButton is null || ShortcutMappingsDataGrid is null)
+        {
+            return;
+        }
+
+        TestSelectedShortcutButton.IsEnabled = ShortcutMappingsDataGrid.SelectedItem is ShortcutMappingRow row &&
+                                              !string.IsNullOrWhiteSpace(row.ShortcutText) &&
+                                              !string.IsNullOrWhiteSpace(row.CommandText);
+    }
+
+    private void TestSelectedShortcut_Click(object sender, RoutedEventArgs e)
+    {
+        CommitShortcutMappingEditsForPersistence();
+        RevalidateShortcutMappingsAndApply("ManualTestDispatch");
+
+        if (ShortcutMappingsDataGrid.SelectedItem is not ShortcutMappingRow row)
+        {
+            SetStatus("Select a shortcut mapping before running test dispatch.");
+            return;
+        }
+
+        var drafts = _shortcutMappingRows.Select((mappingRow, index) => new ShortcutMappingDraft(index, mappingRow.ShortcutText, mappingRow.CommandText)).ToArray();
+        var validation = ShortcutMappingValidator.Validate(drafts);
+        if (!validation.IsValid)
+        {
+            SetStatus("Cannot test shortcut dispatch while mappings are invalid.");
+            return;
+        }
+
+        var selected = validation.ValidMappings.FirstOrDefault(mapping =>
+            string.Equals(mapping.ShortcutText, row.ShortcutText, StringComparison.Ordinal) &&
+            string.Equals(mapping.CommandText, row.CommandText, StringComparison.Ordinal));
+
+        if (selected is null)
+        {
+            SetStatus("Selected mapping is not currently valid for test dispatch.");
+            return;
+        }
+
+        var correlationId = $"SCM-{DateTimeOffset.UtcNow:yyyyMMddHHmmssfff}-{Interlocked.Increment(ref _shortcutDispatchRecognitionPublishedCount)}";
+        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=ManualDispatchRequested | correlationId={correlationId} | shortcut={selected.ShortcutText} | command={selected.CommandText}");
+
+        if (!_shortcutCommandDispatcher.TryQueue($"Win+{selected.ShortcutText}", selected.CommandText, correlationId))
+        {
+            _lastCommandDispatchResult = "ManualQueueFailed";
+            QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=QueueFailed | correlationId={correlationId} | shortcut={selected.ShortcutText} | source=ManualTest");
+            SetStatus("Manual shortcut dispatch queue failed.");
+            return;
+        }
+
+        Interlocked.Increment(ref _shortcutDispatchQueuedCount);
+        _lastCommandDispatchResult = "ManualQueued";
+        QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=CommandQueued | correlationId={correlationId} | shortcut={selected.ShortcutText} | source=ManualTest");
+        SetStatus($"Manual shortcut dispatch queued for '{selected.ShortcutText}'.");
     }
 
     private void SetShortcutMappings(ShortcutMappingSnapshot snapshot, string source)
@@ -903,6 +1021,7 @@ public partial class MainWindow : Window
             SetShortcutMappings(snapshot, source);
             ShortcutMappingsValidationStatusText.Text = $"Mappings valid: {validation.ValidMappings.Length}";
             QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=ValidationSucceeded | source={source} | count={validation.ValidMappings.Length}");
+            UpdateShortcutMappingSelectionState();
             return;
         }
 
@@ -912,6 +1031,7 @@ public partial class MainWindow : Window
             .Select(error => $"Row {error.RowIndex + 1}: {error.Message}");
         ShortcutMappingsValidationStatusText.Text = string.Join(Environment.NewLine, errors);
         QueueDispatchDiagnostic($"{DateTimeOffset.Now:O} | ShortcutCommand | stage=ValidationFailed | source={source} | errors={validation.Errors.Length}");
+        UpdateShortcutMappingSelectionState();
     }
 
     private bool IsShortcutCaptureEligible()
@@ -948,6 +1068,8 @@ public partial class MainWindow : Window
         ShortcutCaptureLastShortcutStatusText.Text = $"Last shortcut: {snapshot.LastRecognizedShortcut ?? "(none)"}";
         ShortcutCaptureRecognitionCountStatusText.Text = $"Shortcut recognitions: {snapshot.RecognitionCount}";
         ShortcutCommandMappingsStatusText.Text = $"Shortcut command runtime mappings: {_shortcutMappings.Mappings.Length} (generation {_shortcutMappingSnapshotGeneration})";
+        ShortcutCommandCountersStatusText.Text =
+            $"Shortcut command counters: recognizedPublished={Interlocked.Read(ref _shortcutDispatchRecognitionPublishedCount)} lookup={Interlocked.Read(ref _shortcutDispatchLookupCount)} matched={Interlocked.Read(ref _shortcutDispatchMatchedCount)} queued={Interlocked.Read(ref _shortcutDispatchQueuedCount)} launchAttempted={Interlocked.Read(ref _shortcutLaunchAttemptedCount)} launchSucceeded={Interlocked.Read(ref _shortcutLaunchSucceededCount)} launchFailed={Interlocked.Read(ref _shortcutLaunchFailedCount)} | lastMatched={_lastMatchedShortcutMapping} | lastResult={_lastCommandDispatchResult}";
     }
 
     private void AddDirectHidDiagnostic(DirectHidDiagnostics.DirectHidDiagnosticEvent diagnostic)

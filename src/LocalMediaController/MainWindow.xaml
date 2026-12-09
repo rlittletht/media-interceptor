@@ -90,6 +90,7 @@
                                 <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,8">
                                     <Button Content="Add" Width="70" Margin="0,0,8,0" Click="AddShortcutMapping_Click"/>
                                     <Button Content="Remove selected" Width="120" Margin="0,0,8,0" Click="RemoveShortcutMapping_Click"/>
+                                    <Button x:Name="TestSelectedShortcutButton" Content="Test selected shortcut" Width="150" Margin="0,0,8,0" Click="TestSelectedShortcut_Click" IsEnabled="False"/>
                                     <TextBlock Text="Windows key is implicit. Use ^ Ctrl, ! Alt, + Shift, and optional side qualifier (&lt; or &gt;), e.g. ^A, &lt;^!F3, +Numpad1."
                                                VerticalAlignment="Center"
                                                TextWrapping="Wrap"/>
@@ -103,7 +104,8 @@
                                           RowHeaderWidth="0"
                                           Height="250"
                                           CellEditEnding="ShortcutMappingsDataGrid_CellEditEnding"
-                                          RowEditEnding="ShortcutMappingsDataGrid_RowEditEnding">
+                                          RowEditEnding="ShortcutMappingsDataGrid_RowEditEnding"
+                                          SelectionChanged="ShortcutMappingsDataGrid_SelectionChanged">
                                     <DataGrid.Columns>
                                         <DataGridTextColumn Header="Shortcut" Binding="{Binding ShortcutText, UpdateSourceTrigger=PropertyChanged}" Width="220"/>
                                         <DataGridTextColumn Header="Command" Binding="{Binding CommandText, UpdateSourceTrigger=PropertyChanged}" Width="*"/>
@@ -250,6 +252,7 @@
                             <TextBlock x:Name="ShortcutCaptureLastShortcutStatusText" Foreground="#555" FontFamily="Consolas"/>
                             <TextBlock x:Name="ShortcutCaptureRecognitionCountStatusText" Foreground="#555" FontFamily="Consolas"/>
                             <TextBlock x:Name="ShortcutCommandMappingsStatusText" Foreground="#555" FontFamily="Consolas"/>
+                            <TextBlock x:Name="ShortcutCommandCountersStatusText" Foreground="#555" FontFamily="Consolas"/>
                             <TextBlock x:Name="ForegroundWindowStatusText" Foreground="#555" FontFamily="Consolas"/>
                             <TextBlock x:Name="FullScreenClassificationStatusText" Foreground="#555" FontFamily="Consolas"/>
                             <TextBlock x:Name="InterceptionEligibilityStatusText" Foreground="#555" FontFamily="Consolas"/>
