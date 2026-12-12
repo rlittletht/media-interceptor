@@ -9,7 +9,14 @@ internal sealed class RdpWindowStateMonitor
 
     public RdpInterceptionSnapshot CaptureSnapshot()
     {
-        var foreground = RawInputInterop.GetForegroundWindow();
+        return CaptureSnapshot(IntPtr.Zero);
+    }
+
+    internal RdpInterceptionSnapshot CaptureSnapshot(IntPtr preferredForegroundWindow)
+    {
+        var foreground = preferredForegroundWindow == IntPtr.Zero
+            ? RawInputInterop.GetForegroundWindow()
+            : preferredForegroundWindow;
         if (foreground == IntPtr.Zero)
         {
             return RdpInterceptionSnapshot.Empty;

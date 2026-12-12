@@ -100,6 +100,7 @@ public partial class MainWindow : Window
     private string? _lastEligibilityLogKey;
     private bool _pauseDiagnosticDisplay;
     private string? _pendingNativeEligibilityReevaluationSource;
+    private IntPtr _preferredForegroundWindowSnapshot;
     private int _diagnosticEventSequence;
     private int _lastRenderedDiagnosticSequence;
     private int _firstCallbackLoggedGeneration;
@@ -1732,6 +1733,7 @@ public partial class MainWindow : Window
 
     private void HandleForegroundChanged(IntPtr hwnd)
     {
+        Interlocked.Exchange(ref _preferredForegroundWindowSnapshot, hwnd);
         RefreshRdpInterceptionSnapshot("ForegroundChanged");
         ScheduleNativeEligibilityReevaluation("ForegroundChanged");
 
@@ -2031,7 +2033,10 @@ public partial class MainWindow : Window
             Interlocked.Increment(ref _nativeEligibilityEvaluationCount);
         }
 
-        var snapshot = _rdpWindowStateMonitor.CaptureSnapshot();
+        var preferredForeground = IsNativeEligibilityTrigger(reason)
+            ? Interlocked.Exchange(ref _preferredForegroundWindowSnapshot, IntPtr.Zero)
+            : IntPtr.Zero;
+        var snapshot = _rdpWindowStateMonitor.CaptureSnapshot(preferredForeground);
         var previousSnapshot = GetLastRdpSnapshot();
         SetLastRdpSnapshot(snapshot);
         _lastEligibilityEvaluationAt = DateTimeOffset.UtcNow;
@@ -2071,6 +2076,12 @@ public partial class MainWindow : Window
             _lastEligibilityLogKey = transitionKey;
             QueueDispatchDiagnostic(
                 $"{DateTimeOffset.Now:O} | InterceptionEligibility | stage=Transition | trigger={reason} | proc={snapshot.ForegroundProcessName}({snapshot.ForegroundProcessId}) | hwnd=0x{snapshot.ForegroundWindowHandle:X} | root=0x{snapshot.RootWindowHandle:X} | class={snapshot.RootClassName} | style=0x{snapshot.WindowStyle:X8} | exStyle=0x{snapshot.WindowExStyle:X8} | zoomed={snapshot.IsZoomed} | iconic={snapshot.IsIconic} | winBounds={FormatRect(snapshot.WindowLeft, snapshot.WindowTop, snapshot.WindowRight, snapshot.WindowBottom)} | frameBounds={FormatRect(snapshot.ExtendedFrameLeft, snapshot.ExtendedFrameTop, snapshot.ExtendedFrameRight, snapshot.ExtendedFrameBottom)} | monBounds={FormatRect(snapshot.MonitorLeft, snapshot.MonitorTop, snapshot.MonitorRight, snapshot.MonitorBottom)} | monWork={FormatRect(snapshot.MonitorWorkLeft, snapshot.MonitorWorkTop, snapshot.MonitorWorkRight, snapshot.MonitorWorkBottom)} | virtualBounds={FormatRect(snapshot.VirtualLeft, snapshot.VirtualTop, snapshot.VirtualRight, snapshot.VirtualBottom)} | spansVirtual={snapshot.SpansMultipleMonitors} | fullScreen={snapshot.IsFullScreen} | fullScreenReason={snapshot.FullScreenReason} | eligible={eligible} | eligibleReason={decision.SuppressionReason}");
+        }
+
+        if (_verboseWindowEventDiagnosticsEnabled)
+        {
+            QueueDispatchDiagnostic(
+                $"{DateTimeOffset.Now:O} | InterceptionEligibility | stage=SnapshotEvaluated | trigger={reason} | preferredHwnd=0x{preferredForeground.ToInt64():X} | previousProc={previousSnapshot.ForegroundProcessName}({previousSnapshot.ForegroundProcessId}) | previousHwnd=0x{previousSnapshot.ForegroundWindowHandle:X} | currentProc={snapshot.ForegroundProcessName}({snapshot.ForegroundProcessId}) | currentHwnd=0x{snapshot.ForegroundWindowHandle:X} | replaced={previousSnapshot.ForegroundWindowHandle != snapshot.ForegroundWindowHandle || previousSnapshot.ForegroundProcessId != snapshot.ForegroundProcessId} | eligibleBefore={previousSnapshot.Eligible} | eligibleAfter={snapshot.Eligible}");
         }
 
         if (EnableAutomaticHookManagementCheckBox.IsChecked == true)
